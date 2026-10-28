@@ -4,5 +4,5 @@ packages = ["macos"]
 [variables]
 email = "andrei.ancuta@uipath.com"
 username = "Andrei Ancuta"
-browser = "edge"
+browser = "open"
 terminal_font_size = 14
