@@ -7,6 +7,8 @@
     kanata-src.flake = false;
     home-manager.url = "github:nix-community/home-manager";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
+    sops.url = "github:mic92/sops-nix";
+    sops.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
@@ -15,20 +17,28 @@
       nixpkgs,
       home-manager,
       kanata-src,
+      sops,
     }:
+    let
+      mkHost =
+        hostname:
+        nixpkgs.lib.nixosSystem {
+          system = "x86_64-linux";
+          specialArgs = { inherit kanata-src; };
+          modules = [
+            sops.nixosModules.sops
+            ./modules/common-configuration.nix
+            ./hosts/${hostname}
+            home-manager.nixosModules.home-manager
+            {
+              home-manager.useGlobalPkgs = true;
+              home-manager.useUserPackages = true;
+              home-manager.users.andrei = ./home.nix;
+            }
+          ];
+        };
+    in
     {
-      nixosConfigurations.andrei-laptop = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
-        specialArgs = { inherit kanata-src; };
-        modules = [
-          ./configuration.nix
-          home-manager.nixosModules.home-manager
-          {
-            home-manager.useGlobalPkgs = true;
-            home-manager.useUserPackages = true;
-            home-manager.users.andrei = ./home.nix;
-          }
-        ];
-      };
+      nixosConfigurations.andrei-laptop = mkHost "andrei-laptop";
     };
 }

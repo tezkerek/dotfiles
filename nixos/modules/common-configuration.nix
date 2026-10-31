@@ -7,7 +7,8 @@
 
 {
   imports = [
-    ./hardware-configuration.nix
+    ./sops.nix
+    ../modules/syncthing.nix
   ];
 
   hardware.uinput.enable = true;
@@ -21,7 +22,6 @@
   boot.loader.efi.canTouchEfiVariables = true;
   boot.kernelPackages = pkgs.linuxPackages_latest;
 
-  networking.hostName = "andrei-laptop";
   networking.networkmanager.enable = true;
 
   time.timeZone = "Europe/Bucharest";
@@ -70,6 +70,9 @@
   programs.zsh.enable = true;
 
   environment.systemPackages = with pkgs; [
+    age
+    sops
+
     acpi
     bat
     btop
@@ -125,41 +128,10 @@
 
   environment.variables.EDITOR = "nvim";
 
-  services.udev.extraRules = ''
-    # Keychron V1 Max
-    KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="0913", MODE="0660", TAG+="uaccess", TAG+="udev-acl"
-
-    # STM32 DFU
-    SUBSYSTEMS=="usb", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="df11", TAG+="uaccess"
-
-    # Kanata
-    KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
-    SUBSYSTEM=="input", ATTRS{name}=="AT Translated Set 2 keyboard", TAG+="uaccess", ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_SEAT}="seat0"
-  '';
-
-  services.syncthing = {
-    enable = true;
-    openDefaultPorts = true;
-    user = "andrei";
-    dataDir = "/home/andrei";
-    configDir = "/home/andrei/.config/syncthing";
-    settings = {
-      gui.user = "andrei";
-    };
-  };
-
   services.openssh.enable = true;
 
   networking.firewall.allowedTCPPorts = [
     22
     5900
   ];
-
-  # This value determines the NixOS release from which the default
-  # settings for stateful data, like file locations and database versions
-  # on your system were taken. It‘s perfectly fine and recommended to leave
-  # this value at the release version of the first install of this system.
-  # Before changing this value read the documentation for this option
-  # (e.g. man configuration.nix or on https://nixos.org/nixos/options.html).
-  system.stateVersion = "25.11"; # Did you read the comment?
 }
