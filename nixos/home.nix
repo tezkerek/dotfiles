@@ -16,8 +16,8 @@
     enable = true;
     setSessionVariables = true;
     desktop = "${config.home.homeDirectory}/desktop";
-    documents = "${config.home.homeDirectory}/documents";
-    download = "${config.home.homeDirectory}/download";
+    documents = "${config.home.homeDirectory}/doc";
+    download = "${config.home.homeDirectory}/downloads";
     music = "${config.home.homeDirectory}/music";
     pictures = "${config.home.homeDirectory}/pics";
     projects = "${config.home.homeDirectory}/projects";

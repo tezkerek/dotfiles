@@ -1,0 +1,8 @@
+keys:
+  - &andrei age1fa5ma5p62kvpfhyj75v6a967fhp36p85ftapwg3lku0jn5lnga4qft627j
+
+creation_rules:
+  - path_regex: (^|/)secrets/[^/]+\.(yaml|json|env|ini)$
+    key_groups:
+      - age:
+          - *andrei
