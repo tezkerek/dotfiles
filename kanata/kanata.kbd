@@ -26,6 +26,7 @@
 
 (defcfg
     process-unmapped-keys yes
+    macos-dev-names-exclude ("Lily58 Pro R2G")
 )
 
 (deflocalkeys-macos
