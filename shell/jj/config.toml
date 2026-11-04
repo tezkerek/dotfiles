@@ -17,12 +17,14 @@ default-command = "log"
 'closest_pushable(to)' = 'latest(::to & ~description(exact:"") & (~empty() | merges()))'
 'prevb()' = 'latest(closest_bookmark(closest_bookmark(@)-) | trunk())'
 'orphaned()' = 'mutable() & ~ancestors(bookmarks() | remote_bookmarks() | @ | working_copies()) & ~mine()'
+'foreign()' = 'mutable() & ~mine() & ~::mine()'
 
 [aliases]
 difft = ["diff", "--tool", "difft"]
 tug = ["bookmark", "move", "--from", "closest_bookmark(@)", "--to", "closest_pushable(@)"]
 orphans = ["log", "-r", "orphaned()"]
 cleanup = ["abandon", "-r", "orphaned()"]
+cleanup-foreign = ["abandon", "-r", "foreign()"]
 lgdiv = ["util", "exec", "--", "zsh", "-c", """
     local input="${1:-$( \
         jj log --no-graph -n1 -r 'closest_bookmark(@)' \

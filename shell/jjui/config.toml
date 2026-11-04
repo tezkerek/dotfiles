@@ -1,5 +1,5 @@
 [revisions]
-revset = "builtin_log() | bookmarks()"
+revset = "builtin_log() | (bookmarks() & mine())"
 
 [suggest.exec]
 mode = "fuzzy"
