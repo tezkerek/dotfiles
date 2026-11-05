@@ -9,7 +9,7 @@ usage() {
 }
 
 save() {
-  [[ -n "${KITTY_LISTEN_ON-}" ]] || {
+  [[ -n "${KITTY_WINDOW_ID-}" ]] || {
     echo "save needs kitty remote control: run it from the kitty keybinding" >&2
     exit 1
   }
@@ -26,14 +26,14 @@ save() {
   fi
 
   local clients paths
-  clients=$(tmux list-clients -F '#{client_pid} #{session_name}' 2>/dev/null |
+  clients=$({ tmux list-clients -F '#{client_pid} #{session_name}' 2>/dev/null || true; } |
     jq -Rn '[inputs | capture("^(?<pid>[0-9]+) (?<name>.*)$") | {(.pid): .name}] | add // {}')
-  paths=$(tmux list-sessions -F '#{session_name} #{session_path}' 2>/dev/null |
+  paths=$({ tmux list-sessions -F '#{session_name} #{session_path}' 2>/dev/null || true; } |
     jq -Rn '[inputs | capture("^(?<name>[^ ]+) (?<path>.*)$") | {(.name): .path}] | add // {}')
 
   mkdir -p "$sessions_dir"
   kitten @ ls | jq -r \
-    --argjson self "${KITTY_WINDOW_ID:?not running inside kitty}" \
+    --argjson self "$KITTY_WINDOW_ID" \
     --argjson clients "$clients" \
     --argjson paths "$paths" '
     .[] | select(any(.tabs[].windows[]; .id == $self)) | .tabs
@@ -59,7 +59,7 @@ load() {
     fzf --reverse --delimiter / --with-nth -1 \
       --preview 'bat --style=plain --color=always -- {}' --preview-window=down) || exit 0
 
-  if [[ -n "${KITTY_LISTEN_ON-}" ]]; then
+  if [[ -n "${KITTY_WINDOW_ID-}" ]]; then
     kitten @ action goto_session "$file"
   else
     kitty --detach --session "$file"
