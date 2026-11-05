@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+kitty_pid_of() {
+  local pid=$1
+  while [[ "$pid" -gt 1 ]]; do
+    [[ "$(basename "$(ps -o comm= -p "$pid")")" == kitty ]] && { echo "$pid"; return; }
+    pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  done
+  return 1
+}
+
+kitty_socket_of() {
+  local kitty_pid
+  kitty_pid=$(kitty_pid_of "$1") || return 1
+  echo "unix:/tmp/kitty-$kitty_pid"
+}
+
+focus_kitty_window_of() {
+  local client_pid=$1 socket window_id
+  socket=$(kitty_socket_of "$client_pid") || return 1
+  window_id=$(kitten @ --to "$socket" ls | jq -r --argjson pid "$client_pid" '
+    [.[].tabs[].windows[] | select(any(.foreground_processes[]; .pid == $pid)) | .id] | first // empty')
+  [[ -n "$window_id" ]] || return 1
+  kitten @ --to "$socket" focus-window --match "id:$window_id"
+}
+
+kitty_tab_sessions() {
+  local socket clients
+  socket=$(kitty_socket_of "$1") || return 0
+  clients=$(tmux list-clients -F '#{client_pid} #{session_name}' |
+    jq -Rn '[inputs | capture("^(?<pid>[0-9]+) (?<name>.*)$") | {(.pid): .name}] | add // {}')
+  kitten @ --to "$socket" ls 2>/dev/null | jq -r --argjson clients "$clients" '
+    [.[].tabs[]] | to_entries[]
+    | ([.value.windows[].foreground_processes[] | $clients[.pid | tostring] // empty] | first) as $session
+    | select($session) | "\(.key + 1)\t\($session)"' || true
+}
+
+self_tty=$(tmux display-message -p '#{client_tty}')
+self_pid=$(tmux display-message -p '#{client_pid}')
+current=$(tmux display-message -p '#{client_session}')
+
+session=$(awk -F '\t' -v cur="$current" '
+  FNR == NR { if (!($2 in num)) { num[$2] = $1; order[++n] = $2 }; next }
+  { attached[$2] = $1; if (!($2 in num)) order[++n] = $2 }
+  END {
+    for (i = 1; i <= n; i++) {
+      s = order[i]
+      if (s == cur) { mark = "\033[32m*"; name = "\033[1;32m" }
+      else if (!(s in num) && attached[s] > 0) { mark = "\033[34m+"; name = "" }
+      else if (!(s in num)) { mark = " "; name = "\033[2m" }
+      else { mark = " "; name = "" }
+      printf "\033[33m%-2s\033[0m\t%s\033[0m\t%s%s\033[0m\n", num[s], mark, name, s
+    }
+  }' <(kitty_tab_sessions "$self_pid") <(tmux list-sessions -F $'#{session_attached}\t#{session_name}') |
+  fzf --ansi --reverse --delimiter '\t' --nth 1,3 --tabstop 1 \
+    --header '* current  + attached outside kitty tabs' \
+    --with-shell 'bash -c' --preview 'tmux capture-pane -ep -t ={3}:' --preview-window=right,60% |
+  cut -f3) || exit 0
+
+[[ "$session" == "$current" ]] && exit 0
+
+other_pid=$(tmux list-clients -F '#{client_tty} #{client_pid} #{session_name}' |
+  awk -v s="$session" -v self="$self_tty" '$1 != self && $3 == s {print $2; exit}')
+
+if [[ -n "$other_pid" ]] && focus_kitty_window_of "$other_pid"; then
+  exit 0
+fi
+
+tmux switch-client -c "$self_tty" -t "=$session"
