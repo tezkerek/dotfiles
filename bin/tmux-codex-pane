@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+index=${CODEX_HOME:-$HOME/.codex}/session_index.jsonl
+[[ -r "$index" ]] || exit 1
+name=$(jq -rs --arg id "$1" 'map(select(.id == $id)) | last.thread_name // empty' "$index")
+[[ -n "$name" ]] || exit 1
+
+match=
+while IFS=$'\t' read -r id path title; do
+  [[ "$path" -ef . ]] || continue
+  title=${title% | *}
+  [[ "$title" == "$name" || "$title" == [![:alnum:]]" $name" ]] || continue
+  [[ -z "$match" || "$match" == "$id" ]] || exit 1
+  match=$id
+done < <(tmux list-panes -a -F $'#{pane_id}\t#{pane_current_path}\t#{pane_title}')
+[[ -n "$match" ]] || exit 1
+echo "$match"

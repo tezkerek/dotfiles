@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: tmux-handover [-w] claude|codex <handover.md>" >&2
+  exit 2
+}
+
+window=false
+if [[ "${1-}" == -w ]]; then
+  window=true
+  shift
+fi
+[[ $# -eq 2 ]] || usage
+case "$1" in claude | codex) ;; *) usage ;; esac
+[[ -f "$2" ]] || { echo "tmux-handover: $2 does not exist" >&2; exit 1; }
+
+pane=${TMUX_PANE:-}
+if [[ -n "${CODEX_THREAD_ID:-}" ]]; then
+  pane=$(tmux-codex-pane "$CODEX_THREAD_ID") || { echo "tmux-handover: cannot identify a unique Codex pane in $PWD" >&2; exit 1; }
+fi
+[[ -n "$pane" ]] || { echo "tmux-handover: not inside tmux" >&2; exit 1; }
+
+agent=$(command -v "$1")
+doc=$(realpath "$2")
+IFS=$'\t' read -r window_id dir < <(tmux display -p -t "$pane" $'#{window_id}\t#{pane_current_path}')
+[[ -n "$window_id" && -n "$dir" ]] || { echo "tmux-handover: cannot locate pane $pane" >&2; exit 1; }
+prompt="Read the handover document $doc, then continue the work it describes."
+shell=${SHELL:-/bin/sh}
+cmd=("$shell" -c '"$1" "$2"; exec "$0"' "$shell" "$agent" "$prompt")
+
+if $window; then
+  tmux new-window -a -t "$window_id" -c "$dir" "${cmd[@]}"
+else
+  tmux split-window -h -t "$pane" -c "$dir" "${cmd[@]}"
+fi
