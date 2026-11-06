@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: tmux-handover [-w] claude|codex <handover.md>" >&2
+  exit 2
+}
+
+window=false
+if [[ "${1-}" == -w ]]; then
+  window=true
+  shift
+fi
+[[ $# -eq 2 ]] || usage
+case "$1" in claude | codex) ;; *) usage ;; esac
+[[ -n "${TMUX_PANE:-}" ]] || { echo "tmux-handover: not inside tmux" >&2; exit 1; }
+[[ -f "$2" ]] || { echo "tmux-handover: $2 does not exist" >&2; exit 1; }
+
+agent=$(command -v "$1")
+doc=$(realpath "$2")
+dir=$(tmux display -p -t "$TMUX_PANE" '#{pane_current_path}')
+prompt="Read the handover document $doc, then continue the work it describes."
+shell=${SHELL:-/bin/sh}
+cmd=("$shell" -c '"$1" "$2"; exec "$0"' "$shell" "$agent" "$prompt")
+
+if $window; then
+  tmux new-window -a -t "$(tmux display -p -t "$TMUX_PANE" "#{window_id}")" -c "$dir" "${cmd[@]}"
+else
+  tmux split-window -h -t "$TMUX_PANE" -c "$dir" "${cmd[@]}"
+fi

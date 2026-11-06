@@ -130,6 +130,7 @@ depends = ["colors"]
 "apps/ideavimrc"         = "$HOME/.ideavimrc"
 "apps/kitty.conf"        = "$XDG_CONFIG_HOME/kitty/kitty.conf"
 "bin/kitty-tmux-session" = "$XDG_BIN_HOME/kitty-tmux-session"
+"bin/tmux-handover"      = "$XDG_BIN_HOME/tmux-handover"
 
 
 [kanata.files]
