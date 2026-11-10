@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ -n "$(tmux display-message -p '#{?automatic-rename,1,}')" ]; then
-  exec tmux new-window
+[ $# -eq 0 ] && set -- new-window
+
+src=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [ "${args[i]}" = -s ] && src=${args[i + 1]-}
+done
+
+if [ -n "$(tmux display-message ${src:+-t "$src"} -p '#{?automatic-rename,1,}')" ]; then
+  exec tmux "$@"
 fi
 
-name=$(tmux display-message -p '#{window_name}')
+name=$(tmux display-message ${src:+-t "$src"} -p '#{window_name}')
 if [[ $name =~ ^(.*)-([0-9]+)$ ]]; then
   name="${BASH_REMATCH[1]}-$((BASH_REMATCH[2] + 1))"
 else
   name="$name-2"
 fi
-exec tmux new-window -n "$name"
+exec tmux "$@" -n "$name"
