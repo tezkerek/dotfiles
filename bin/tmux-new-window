@@ -1,14 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ -n "$(tmux display-message -p '#{?automatic-rename,1,}')" ]; then
-  exec tmux new-window
+[ $# -eq 0 ] && set -- new-window
+set -- "$1" -a "${@:2}"
+
+src=
+tgt=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [ "${args[i]}" = -s ] && src=${args[i + 1]-}
+  [ "${args[i]}" = -t ] && tgt=$((i + 1))
+done
+
+if [ -n "$(tmux display-message ${src:+-t "$src"} -p '#{?automatic-rename,1,}')" ]; then
+  exec tmux "$@"
 fi
 
-name=$(tmux display-message -p '#{window_name}')
+name=$(tmux display-message ${src:+-t "$src"} -p '#{window_name}')
+base=$name n=1
 if [[ $name =~ ^(.*)-([0-9]+)$ ]]; then
-  name="${BASH_REMATCH[1]}-$((BASH_REMATCH[2] + 1))"
-else
-  name="$name-2"
+  base=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
 fi
-exec tmux new-window -n "$name"
+
+if [ -n "$tgt" ]; then
+  session=${args[tgt]}
+else
+  session=$(tmux display-message ${src:+-t "$src"} -p '#{session_id}')
+fi
+
+used=
+last=$session
+while IFS=$'\t' read -r id wname; do
+  used+="$wname"$'\n'
+  suffix=${wname#"$base-"}
+  if [ "$wname" = "$base" ] || { [ "$suffix" != "$wname" ] && [[ $suffix =~ ^[0-9]+$ ]]; }; then
+    last=$id
+  fi
+done < <(tmux list-windows -t "$session" -F $'#{session_id}:#{window_id}\t#{window_name}')
+
+n=$((n + 1))
+while grep -qxF -- "$base-$n" <<<"$used"; do
+  n=$((n + 1))
+done
+
+if [ -n "$tgt" ]; then
+  args[tgt]=$last
+else
+  args+=(-t "$last")
+fi
+exec tmux "${args[@]}" -n "$base-$n"
