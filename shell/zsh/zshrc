@@ -21,7 +21,6 @@ function {
     # Interactive options
     ###############
 
-    export LS_COLORS=$LS_COLORS:"di=1;33:ex=1;31:ln=4;36:*.mkv=35"
     export CHEATCOLORS=true
     export BAT_THEME="gruvbox-dark"
     export MCFLY_KEY_SCHEME=vim
