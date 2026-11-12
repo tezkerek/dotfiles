@@ -2,10 +2,64 @@
 set -euo pipefail
 
 sessions_dir="${XDG_CONFIG_HOME:-$HOME/.config}/kitty/sessions"
+sep=$'\x1f'
 
 usage() {
-  echo "usage: $(basename "$0") save [name] | load" >&2
+  echo "usage: $(basename "$0") save [name] | load | attach <tmux.json> <session>" >&2
   exit 2
+}
+
+claude_panes() {
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" pid pane id cwd
+  [[ -d "$dir" ]] || { echo '{}'; return; }
+  find "$dir" -name '*.json' -exec cat {} + |
+    jq -rn --arg sep "$sep" 'inputs | select(.tmux) | [.pid, (.tmux | split(".") | last), .sessionId, .cwd] | join($sep)' |
+    while IFS=$sep read -r pid pane id cwd; do
+      kill -0 "$pid" 2>/dev/null && printf '%s%s%s%s%s\n' "$pane" "$sep" "$id" "$sep" "$cwd"
+    done |
+    jq -Rn --arg sep "$sep" '[inputs | split($sep) | {(.[0]): {id: .[1], cwd: .[2]}}] | add // {}'
+}
+
+codex_threads() {
+  local db
+  db=$(find "${CODEX_HOME:-$HOME/.codex}" -maxdepth 1 -name 'state_*.sqlite' 2>/dev/null | sort -V | tail -1)
+  [[ -n "$db" ]] || { echo '{}'; return; }
+  sqlite3 -readonly -json "$db" \
+    'select id, name, cwd from threads where name is not null and archived = 0 order by updated_at' |
+    jq -n '[inputs[] | {(.cwd + "\t" + .name): .id}] | add // {}'
+}
+
+codex_ancestors() {
+  ps -Ao pid=,ppid=,comm= |
+    awk '{ parent[$1] = $2; if ($3 ~ /(^|\/)codex$/) codex[$1] = 1 }
+      END { for (p in codex) for (q = p; q > 1; q = parent[q]) print q }' |
+    jq -Rn '[inputs | {(.): true}] | add // {}'
+}
+
+tmux_snapshot() {
+  local clients=$1 claude codex codex_pids
+  claude=$(claude_panes)
+  codex=$(codex_threads)
+  codex_pids=$(codex_ancestors)
+  { tmux list-panes -a -F "#{session_name}$sep#{window_index}$sep#{?automatic-rename,,#{window_name}}$sep#{window_active}$sep#{window_layout}$sep#{pane_id}$sep#{pane_pid}$sep#{pane_current_path}$sep#{pane_title}" 2>/dev/null || true; } |
+    jq -Rn --arg sep "$sep" \
+      --argjson clients "$clients" \
+      --argjson claude "$claude" \
+      --argjson codex "$codex" \
+      --argjson codex_pids "$codex_pids" '
+      [inputs | split($sep)
+        | {session: .[0], window: (.[1] | tonumber), name: .[2], active: (.[3] == "1"), layout: .[4],
+           pane: .[5], pid: .[6], cwd: .[7], title: (.[8:] | join($sep))}
+        | select(.session | IN($clients[]))
+        | if $claude[.pane] then
+            .resume = ["claude", "--resume", $claude[.pane].id] | .cwd = $claude[.pane].cwd
+          elif $codex_pids[.pid] then
+            .resume = ($codex[.cwd + "\t" + (.title | sub(" \\| [^|]*$"; ""))] // null | if . then ["codex", "resume", .] else null end)
+          else . end]
+      | group_by(.session)
+      | map({(.[0].session): (group_by(.window)
+          | map({name: .[0].name, active: .[0].active, layout: .[0].layout, panes: map({cwd, resume})}))})
+      | add // {}'
 }
 
 save() {
@@ -19,6 +73,7 @@ save() {
     name="${name:-$(date +%F)}"
   fi
   local file="$sessions_dir/$name.kitty-session"
+  local tmux_file="$sessions_dir/$name.tmux.json"
 
   if [[ -e "$file" ]]; then
     read -rp "$file exists. Overwrite? [y/N] " answer
@@ -32,8 +87,10 @@ save() {
     jq -Rn '[inputs | capture("^(?<name>[^ ]+) (?<path>.*)$") | {(.name): .path}] | add // {}')
 
   mkdir -p "$sessions_dir"
+  tmux_snapshot "$clients" >"$tmux_file"
   kitten @ ls | jq -r \
     --argjson self "$KITTY_WINDOW_ID" \
+    --arg attach "$(realpath "$0") attach $(printf %q "$tmux_file")" \
     --argjson clients "$clients" \
     --argjson paths "$paths" '
     .[] | select(any(.tabs[].windows[]; .id == $self)) | .tabs
@@ -44,12 +101,51 @@ save() {
       | ([$windows[].foreground_processes[] | $clients[.pid | tostring] // empty] | first) as $session
       | "new_tab \(if .title != $main.title then .title else "" end)",
         "cd \(if $session then $paths[$session] // $main.cwd else $main.cwd end)",
-        (if $session then "launch tmux new-session -A -s \($session | @sh)" else "launch" end),
+        (if $session then "launch \($attach) \($session | @sh)" else "launch" end),
         ""),
       "focus_tab \($active // 0)"
     ' >"$file"
 
   echo "Saved $file"
+}
+
+restore() {
+  local file=$1 session=$2 shell=${SHELL:-/bin/sh}
+  [[ -f "$file" ]] || return 0
+  local kind a b c name= layout= active= pane= active_pane= created=false
+  local cmd
+  while IFS=$sep read -r kind a b c; do
+    case $kind in
+      W)
+        [[ -z "$pane" ]] || tmux select-layout -t "$pane" "$layout"
+        name=$a layout=$b active=$c pane=
+        ;;
+      P)
+        cmd=()
+        [[ -z "$b" ]] || cmd=("$shell" -c "$b; exec \"\$0\"" "$shell")
+        if [[ -n "$pane" ]]; then
+          pane=$(tmux split-window -d -P -F '#{pane_id}' -t "$pane" ${a:+-c "$a"} ${cmd[@]+"${cmd[@]}"})
+        elif $created; then
+          pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$session:" ${name:+-n "$name"} ${a:+-c "$a"} ${cmd[@]+"${cmd[@]}"})
+        else
+          pane=$(tmux new-session -d -P -F '#{pane_id}' -s "$session" ${name:+-n "$name"} ${a:+-c "$a"} ${cmd[@]+"${cmd[@]}"})
+          created=true
+        fi
+        [[ "$active" != true ]] || active_pane=$pane
+        ;;
+    esac
+  done < <(jq -r --arg s "$session" --arg sep "$sep" '
+    .[$s] // [] | .[]
+    | (["W", .name, .layout, .active]), (.panes[] | ["P", .cwd, (.resume // [] | @sh)])
+    | map(tostring) | join($sep)' "$file")
+  [[ -z "$pane" ]] || tmux select-layout -t "$pane" "$layout"
+  [[ -z "$active_pane" ]] || tmux select-window -t "$active_pane"
+}
+
+attach() {
+  local file=$1 session=$2
+  tmux has-session -t "=$session" 2>/dev/null || restore "$file" "$session"
+  exec tmux new-session -A -s "$session"
 }
 
 load() {
@@ -69,5 +165,6 @@ load() {
 case "${1-}" in
   save) shift; save "$@" ;;
   load) load ;;
+  attach) [[ $# -eq 3 ]] || usage; attach "$2" "$3" ;;
   *) usage ;;
 esac
