@@ -89,3 +89,17 @@ function lsmd {
         print -r -- "${yellow}[${timestamp}]${reset} ${bold}${cyan}${file}${reset}"
     done
 }
+
+function jjw {
+    if [[ "$1" != i ]]; then
+        command jjw "$@"
+        return
+    fi
+    local root
+    root=$(command jjw "$@") || return
+    if [[ -d "$root" ]]; then
+        cd -- "$root"
+    elif [[ -n "$root" ]]; then
+        print -r -- "$root"
+    fi
+}

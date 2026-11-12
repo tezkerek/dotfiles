@@ -11,7 +11,7 @@ from .proc import pmap
 from .style import colorize
 
 REPOS_ENV = "JJW_REPOS"
-KEYS = "enter: print root · ctrl-t: all to trunk · ctrl-u: idle to trunk · ctrl-d: delete"
+KEYS = "enter: cd · ctrl-t: all to trunk · ctrl-u: idle to trunk · ctrl-d: delete"
 STATES = {"wip": ("●", "yellow"), "idle": ("○", "dim"), "trunk": ("✓", "green")}
 
 
