@@ -1,170 +1,242 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Save and load kitty sessions, with the tmux sessions attached in them.
 
-sessions_dir="${XDG_CONFIG_HOME:-$HOME/.config}/kitty/sessions"
-sep=$'\x1f'
+commands:
+  save [name]                save the tabs of the current kitty OS window
+  load                       pick a saved session with fzf and open it
+  attach <tmux.json> <name>  recreate a saved tmux session if needed, then attach
+"""
 
-usage() {
-  echo "usage: $(basename "$0") save [name] | load | attach <tmux.json> <session>" >&2
-  exit 2
-}
+from __future__ import annotations
 
-claude_panes() {
-  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" pid pane id cwd
-  [[ -d "$dir" ]] || { echo '{}'; return; }
-  find "$dir" -name '*.json' -exec cat {} + |
-    jq -rn --arg sep "$sep" 'inputs | select(.tmux) | [.pid, (.tmux | split(".") | last), .sessionId, .cwd] | join($sep)' |
-    while IFS=$sep read -r pid pane id cwd; do
-      kill -0 "$pid" 2>/dev/null && printf '%s%s%s%s%s\n' "$pane" "$sep" "$id" "$sep" "$cwd"
-    done |
-    jq -Rn --arg sep "$sep" '[inputs | split($sep) | {(.[0]): {id: .[1], cwd: .[2]}}] | add // {}'
-}
+import datetime
+import json
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
 
-codex_threads() {
-  local db
-  db=$(find "${CODEX_HOME:-$HOME/.codex}" -maxdepth 1 -name 'state_*.sqlite' 2>/dev/null | sort -V | tail -1)
-  [[ -n "$db" ]] || { echo '{}'; return; }
-  sqlite3 -readonly -json "$db" \
-    'select id, name, cwd from threads where name is not null and archived = 0 order by updated_at' |
-    jq -n '[inputs[] | {(.cwd + "\t" + .name): .id}] | add // {}'
-}
+SESSIONS_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kitty" / "sessions"
 
-codex_ancestors() {
-  ps -Ao pid=,ppid=,comm= |
-    awk '{ parent[$1] = $2; if ($3 ~ /(^|\/)codex$/) codex[$1] = 1 }
-      END { for (p in codex) for (q = p; q > 1; q = parent[q]) print q }' |
-    jq -Rn '[inputs | {(.): true}] | add // {}'
-}
 
-tmux_snapshot() {
-  local clients=$1 claude codex codex_pids
-  claude=$(claude_panes)
-  codex=$(codex_threads)
-  codex_pids=$(codex_ancestors)
-  { tmux list-panes -a -F "#{session_name}$sep#{window_index}$sep#{?automatic-rename,,#{window_name}}$sep#{window_active}$sep#{window_layout}$sep#{pane_id}$sep#{pane_pid}$sep#{pane_current_path}$sep#{pane_title}" 2>/dev/null || true; } |
-    jq -Rn --arg sep "$sep" \
-      --argjson clients "$clients" \
-      --argjson claude "$claude" \
-      --argjson codex "$codex" \
-      --argjson codex_pids "$codex_pids" '
-      [inputs | split($sep)
-        | {session: .[0], window: (.[1] | tonumber), name: .[2], active: (.[3] == "1"), layout: .[4],
-           pane: .[5], pid: .[6], cwd: .[7], title: (.[8:] | join($sep))}
-        | select(.session | IN($clients[]))
-        | if $claude[.pane] then
-            .resume = ["claude", "--resume", $claude[.pane].id] | .cwd = $claude[.pane].cwd
-          elif $codex_pids[.pid] then
-            .resume = ($codex[.cwd + "\t" + (.title | sub(" \\| [^|]*$"; ""))] // null | if . then ["codex", "resume", .] else null end)
-          else . end]
-      | group_by(.session)
-      | map({(.[0].session): (group_by(.window)
-          | map({name: .[0].name, active: .[0].active, layout: .[0].layout, panes: map({cwd, resume})}))})
-      | add // {}'
-}
+def usage() -> None:
+    print(f"usage: {Path(sys.argv[0]).name} save [name] | load | attach <tmux.json> <session>", file=sys.stderr)
+    sys.exit(2)
 
-save() {
-  [[ -n "${KITTY_WINDOW_ID-}" ]] || {
-    echo "save needs kitty remote control: run it from the kitty keybinding" >&2
-    exit 1
-  }
-  local name="${1-}"
-  if [[ -z "$name" ]]; then
-    read -rp "Session name [$(date +%F)]: " name
-    name="${name:-$(date +%F)}"
-  fi
-  local file="$sessions_dir/$name.kitty-session"
-  local tmux_file="$sessions_dir/$name.tmux.json"
 
-  if [[ -e "$file" ]]; then
-    read -rp "$file exists. Overwrite? [y/N] " answer
-    [[ "$answer" == [yY] ]] || exit 1
-  fi
+def tmux_rows(*args: str, fields: int) -> list[list[str]]:
+    result = subprocess.run(["tmux", *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        return []
+    return [line.split("\t", fields - 1) for line in result.stdout.splitlines()]
 
-  local clients paths
-  clients=$({ tmux list-clients -F '#{client_pid} #{session_name}' 2>/dev/null || true; } |
-    jq -Rn '[inputs | capture("^(?<pid>[0-9]+) (?<name>.*)$") | {(.pid): .name}] | add // {}')
-  paths=$({ tmux list-sessions -F '#{session_name} #{session_path}' 2>/dev/null || true; } |
-    jq -Rn '[inputs | capture("^(?<name>[^ ]+) (?<path>.*)$") | {(.name): .path}] | add // {}')
 
-  mkdir -p "$sessions_dir"
-  tmux_snapshot "$clients" >"$tmux_file"
-  kitten @ ls | jq -r \
-    --argjson self "$KITTY_WINDOW_ID" \
-    --arg attach "$(realpath "$0") attach $(printf %q "$tmux_file")" \
-    --argjson clients "$clients" \
-    --argjson paths "$paths" '
-    .[] | select(any(.tabs[].windows[]; .id == $self)) | .tabs
-    | (map(.is_active) | index(true)) as $active
-    | (.[] | (.windows | map(select(.id != $self))) as $windows
-      | select($windows | length > 0)
-      | ($windows | map(select(.is_active)) | first // $windows[0]) as $main
-      | ([$windows[].foreground_processes[] | $clients[.pid | tostring] // empty] | first) as $session
-      | "new_tab \(if .title != $main.title then .title else "" end)",
-        "cd \(if $session then $paths[$session] // $main.cwd else $main.cwd end)",
-        (if $session then "launch \($attach) \($session | @sh)" else "launch" end),
-        ""),
-      "focus_tab \($active // 0)"
-    ' >"$file"
+def tmux_out(*args: str) -> str:
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, check=True).stdout.strip()
 
-  echo "Saved $file"
-}
 
-restore() {
-  local file=$1 session=$2 shell=${SHELL:-/bin/sh}
-  [[ -f "$file" ]] || return 0
-  local kind a b c name= layout= active= pane= active_pane= created=false
-  local cmd
-  while IFS=$sep read -r kind a b c; do
-    case $kind in
-      W)
-        [[ -z "$pane" ]] || tmux select-layout -t "$pane" "$layout"
-        name=$a layout=$b active=$c pane=
-        ;;
-      P)
-        cmd=()
-        [[ -z "$b" ]] || cmd=("$shell" -c "$b; exec \"\$0\"" "$shell")
-        if [[ -n "$pane" ]]; then
-          pane=$(tmux split-window -d -P -F '#{pane_id}' -t "$pane" ${a:+-c "$a"} ${cmd[@]+"${cmd[@]}"})
-        elif $created; then
-          pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$session:" ${name:+-n "$name"} ${a:+-c "$a"} ${cmd[@]+"${cmd[@]}"})
-        else
-          pane=$(tmux new-session -d -P -F '#{pane_id}' -s "$session" ${name:+-n "$name"} ${a:+-c "$a"} ${cmd[@]+"${cmd[@]}"})
-          created=true
-        fi
-        [[ "$active" != true ]] || active_pane=$pane
-        ;;
-    esac
-  done < <(jq -r --arg s "$session" --arg sep "$sep" '
-    .[$s] // [] | .[]
-    | (["W", .name, .layout, .active]), (.panes[] | ["P", .cwd, (.resume // [] | @sh)])
-    | map(tostring) | join($sep)' "$file")
-  [[ -z "$pane" ]] || tmux select-layout -t "$pane" "$layout"
-  [[ -z "$active_pane" ]] || tmux select-window -t "$active_pane"
-}
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
 
-attach() {
-  local file=$1 session=$2
-  tmux has-session -t "=$session" 2>/dev/null || restore "$file" "$session"
-  exec tmux new-session -A -s "$session"
-}
 
-load() {
-  local file
-  file=$(find "$sessions_dir" -name '*.kitty-session' -print0 |
-    xargs -0 ls -t |
-    fzf --reverse --delimiter / --with-nth -1 \
-      --preview 'bat --style=plain --color=always -- {}' --preview-window=down) || exit 0
+def claude_panes() -> dict[str, dict]:
+    sessions = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    panes = {}
+    for path in sessions.rglob("*.json"):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if data.get("tmux") and pid_alive(int(data.get("pid", 0))):
+            panes[data["tmux"].split(".")[-1]] = data
+    return panes
 
-  if [[ -n "${KITTY_WINDOW_ID-}" ]]; then
-    kitten @ action goto_session "$file"
-  else
-    kitty --detach --session "$file"
-  fi
-}
 
-case "${1-}" in
-  save) shift; save "$@" ;;
-  load) load ;;
-  attach) [[ $# -eq 3 ]] || usage; attach "$2" "$3" ;;
-  *) usage ;;
-esac
+def codex_threads() -> dict[tuple[str, str], str]:
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    dbs = [(int(m.group(1)), p) for p in home.glob("state_*.sqlite") if (m := re.fullmatch(r"state_(\d+)\.sqlite", p.name))]
+    if not dbs:
+        return {}
+    query = "select id, name, cwd from threads where name is not null and archived = 0 order by updated_at"
+    for params in ("mode=ro", "mode=ro&immutable=1"):
+        try:
+            with sqlite3.connect(f"file:{max(dbs)[1]}?{params}", uri=True) as db:
+                return {(cwd, name): id_ for id_, name, cwd in db.execute(query)}
+        except sqlite3.OperationalError:
+            continue
+    return {}
+
+
+def codex_ancestors() -> set[str]:
+    parent = {}
+    codex = []
+    for line in subprocess.run(["ps", "-Ao", "pid=,ppid=,comm="], capture_output=True, text=True).stdout.splitlines():
+        pid, ppid, comm = (line.split(None, 2) + [""])[:3]
+        parent[pid] = ppid
+        if re.search(r"(^|/)codex$", comm):
+            codex.append(pid)
+    ancestors = set()
+    for pid in codex:
+        while pid and int(pid) > 1 and pid not in ancestors:
+            ancestors.add(pid)
+            pid = parent.get(pid, "")
+    return ancestors
+
+
+def resume_command(pane: dict, claude: dict, codex: dict, codex_pids: set[str]) -> Optional[list[str]]:
+    if pane["id"] in claude:
+        pane["cwd"] = claude[pane["id"]]["cwd"]
+        return ["claude", "--resume", claude[pane["id"]]["sessionId"]]
+    if pane["pid"] in codex_pids:
+        thread = codex.get((pane["cwd"], re.sub(r" \| [^|]*$", "", pane["title"])))
+        return ["codex", "resume", thread] if thread else None
+    return None
+
+
+def tmux_snapshot(sessions: set[str]) -> dict[str, list[dict]]:
+    claude = claude_panes()
+    codex = codex_threads()
+    codex_pids = codex_ancestors()
+    fmt = "\t".join([
+        "#{session_name}", "#{window_index}", "#{?automatic-rename,,#{window_name}}", "#{window_active}",
+        "#{window_layout}", "#{pane_id}", "#{pane_pid}", "#{pane_current_path}", "#{pane_title}",
+    ])
+    windows: dict[str, dict[int, dict]] = {}
+    for session, index, name, active, layout, id_, pid, cwd, title in tmux_rows("list-panes", "-a", "-F", fmt, fields=9):
+        if session not in sessions:
+            continue
+        pane = {"id": id_, "pid": pid, "cwd": cwd, "title": title}
+        resume = resume_command(pane, claude, codex, codex_pids)
+        window = windows.setdefault(session, {}).setdefault(
+            int(index), {"name": name, "active": active == "1", "layout": layout, "panes": []}
+        )
+        window["panes"].append({"cwd": pane["cwd"], "resume": resume})
+    return {s: [w[i] for i in sorted(w)] for s, w in sorted(windows.items())}
+
+
+def kitty_session(clients: dict[str, str], paths: dict[str, str], attach: str) -> str:
+    self_id = int(os.environ["KITTY_WINDOW_ID"])
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    os_windows = json.loads(subprocess.run(["kitten", "@", "ls"], capture_output=True, text=True, check=True, close_fds=False).stdout)
+    lines = []
+    for os_window in os_windows:
+        tabs = os_window["tabs"]
+        if not any(w["id"] == self_id for t in tabs for w in t["windows"]):
+            continue
+        for tab in tabs:
+            windows = [w for w in tab["windows"] if w["id"] != self_id]
+            if not windows:
+                continue
+            main = next((w for w in windows if w["is_active"]), windows[0])
+            session = next(
+                (clients[str(p["pid"])] for w in windows for p in w["foreground_processes"] if str(p["pid"]) in clients),
+                None,
+            )
+            custom_title = all(tab["title"] != w["title"] for w in tab["windows"])
+            lines.append(f"new_tab {tab['title'] if custom_title else ''}")
+            lines.append(f"cd {paths.get(session) or main['cwd'] if session else main['cwd']}")
+            command = f"exec {attach} {shlex.quote(session)}"
+            lines.append(f"launch {shlex.quote(shell)} -lc {shlex.quote(command)}" if session else "launch")
+            lines.append("")
+        active = next((i for i, t in enumerate(tabs) if t["is_active"]), 0)
+        lines.append(f"focus_tab {active}")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def save(name: str) -> None:
+    if not os.environ.get("KITTY_WINDOW_ID"):
+        sys.exit("save needs kitty remote control: run it from the kitty keybinding")
+    if not name:
+        today = datetime.date.today().isoformat()
+        name = input(f"Session name [{today}]: ") or today
+    file = SESSIONS_DIR / f"{name}.kitty-session"
+    tmux_file = SESSIONS_DIR / f"{name}.tmux.json"
+    if file.exists() and input(f"{file} exists. Overwrite? [y/N] ") not in ("y", "Y"):
+        sys.exit(1)
+
+    clients = dict(tmux_rows("list-clients", "-F", "#{client_pid}\t#{session_name}", fields=2))
+    paths = dict(tmux_rows("list-sessions", "-F", "#{session_name}\t#{session_path}", fields=2))
+
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    tmux_file.write_text(json.dumps(tmux_snapshot(set(clients.values())), indent=2) + "\n")
+    attach = f"{shlex.quote(os.path.realpath(__file__))} attach {shlex.quote(str(tmux_file))}"
+    file.write_text(kitty_session(clients, paths, attach))
+    print(f"Saved {file}")
+
+
+def restore(file: Path, session: str) -> None:
+    if not file.is_file():
+        return
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    created = False
+    active_pane = None
+    for window in json.loads(file.read_text()).get(session, []):
+        pane = None
+        for p in window["panes"]:
+            args = ["-d", "-P", "-F", "#{pane_id}"]
+            if pane:
+                args = ["split-window", *args, "-t", pane]
+            else:
+                args = ["new-window", *args, "-t", f"={session}:"] if created else ["new-session", *args, "-s", session]
+                created = True
+                if window["name"]:
+                    args += ["-n", window["name"]]
+            if p["cwd"]:
+                args += ["-c", p["cwd"]]
+            if p["resume"]:
+                args += [shell, "-c", f'{shlex.join(p["resume"])}; exec "$0"', shell]
+            pane = tmux_out(*args)
+            if window["active"]:
+                active_pane = pane
+        if pane:
+            tmux_out("select-layout", "-t", pane, window["layout"])
+    if active_pane:
+        tmux_out("select-window", "-t", active_pane)
+
+
+def attach(file: str, session: str) -> None:
+    if subprocess.run(["tmux", "has-session", "-t", f"={session}"], capture_output=True).returncode != 0:
+        restore(Path(file), session)
+    os.execvp("tmux", ["tmux", "new-session", "-A", "-s", session])
+
+
+def load() -> None:
+    files = sorted(SESSIONS_DIR.rglob("*.kitty-session"), key=lambda p: p.stat().st_mtime, reverse=True)
+    result = subprocess.run(
+        ["fzf", "--reverse", "--delimiter", "/", "--with-nth", "-1",
+         "--preview", "bat --style=plain --color=always -- {}", "--preview-window=down"],
+        input="".join(f"{f}\n" for f in files), stdout=subprocess.PIPE, text=True,
+    )
+    if result.returncode != 0:
+        return
+    file = result.stdout.strip()
+    if os.environ.get("KITTY_WINDOW_ID"):
+        subprocess.run(["kitten", "@", "action", "goto_session", file], check=True, close_fds=False)
+    else:
+        subprocess.run(["kitty", "--detach", "--session", file], check=True)
+
+
+def main(argv: list[str]) -> None:
+    command, args = (argv[0], argv[1:]) if argv else ("", [])
+    if command == "save":
+        save(args[0] if args else "")
+    elif command == "load":
+        load()
+    elif command == "attach" and len(args) == 2:
+        attach(*args)
+    else:
+        usage()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
