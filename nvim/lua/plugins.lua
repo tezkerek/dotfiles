@@ -210,7 +210,7 @@ require('lazy').setup {
         -- Completion
         {
             'neovim/nvim-lspconfig',
-            event = 'BufEnter',
+            event = { 'BufReadPre', 'BufNewFile' },
             config = function()
                 require('plugins/lsp').setup()
             end,
