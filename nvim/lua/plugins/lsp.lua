@@ -89,7 +89,28 @@ function M.setup()
         end,
     })
 
-    vim.lsp.config('*', { capabilities = capabilities })
+    local last_restart = {}
+    vim.lsp.config('*', {
+        capabilities = capabilities,
+        on_exit = function(code, signal, client_id)
+            if code == 0 and (signal == 0 or signal == 15) then
+                return
+            end
+            local client = vim.lsp.get_client_by_id(client_id)
+            if not client or not vim.lsp.is_enabled(client.name) then
+                return
+            end
+            local name = client.name
+            local now = vim.uv.now()
+            if now - (last_restart[name] or 0) < 10000 then
+                return
+            end
+            last_restart[name] = now
+            vim.defer_fn(function()
+                vim.lsp.enable(name)
+            end, 1000)
+        end,
+    })
 
     vim.lsp.config('lua_ls', {
         settings = {
