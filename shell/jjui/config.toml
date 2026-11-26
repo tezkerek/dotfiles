@@ -108,3 +108,39 @@ action = "diff_full_toggle"
 key = "D"
 scope = "diff"
 desc = "toggle full context"
+
+[[actions]]
+name = "rebase_branch_onto_trunk"
+lua = """
+local change_id = context.change_id()
+local _, err = jj({ "rebase", "-b", change_id, "-d", "trunk()" })
+if err then
+  flash({ text = err, error = true })
+  return
+end
+revisions.refresh({ selected_revision = change_id })
+"""
+
+[[actions]]
+name = "rebase_source_onto_trunk"
+lua = """
+local change_id = context.change_id()
+local _, err = jj({ "rebase", "-s", change_id, "-d", "trunk()" })
+if err then
+  flash({ text = err, error = true })
+  return
+end
+revisions.refresh({ selected_revision = change_id })
+"""
+
+[[bindings]]
+action = "rebase_branch_onto_trunk"
+key = "t"
+scope = "revisions"
+desc = "rebase branch onto trunk"
+
+[[bindings]]
+action = "rebase_source_onto_trunk"
+key = "T"
+scope = "revisions"
+desc = "rebase revision and descendants onto trunk"
