@@ -473,20 +473,32 @@ class TestInteractive(Base):
         self.assertEqual(set(self.states().values()), {"✓"})
         self.assertIn("dirty", jj(self.repo, "log", "--no-graph", "-r", "mutable() ~ empty()", "-T", "diff.files().map(|f| f.path())"))
 
+    def row(self, name: str) -> str:
+        return next(line for line in run_jjw(self.repo, "i", "--list").splitlines() if line.split("\t")[1] == name)
+
     def test_delete(self):
         with mock.patch("builtins.input", return_value="y"):
-            out = run_jjw(self.repo, "i", "--delete", str(self.repo), "idle", str(self.tmp / "idle"))
+            out = run_jjw(self.repo, "i", "--delete", self.row("idle"))
             self.assertIn("workspace idle  deleted", out)
             self.assertFalse((self.tmp / "idle").exists())
-            out = run_jjw(self.repo, "i", "--delete", str(self.repo), "default", str(self.repo))
+            out = run_jjw(self.repo, "i", "--delete", self.row("default"))
             self.assertIn("current workspace; kept", out)
         with mock.patch("builtins.input", return_value="n"):
-            run_jjw(self.repo, "i", "--delete", str(self.repo), "wip", str(self.tmp / "wip"))
+            run_jjw(self.repo, "i", "--delete", self.row("wip"))
         self.assertEqual(set(self.states()), {"default", "wip", "wipc"})
 
-    def test_delete_keeps_store(self):
+    def test_delete_many(self):
         with mock.patch("builtins.input", return_value="y"):
-            out = run_jjw(self.tmp / "wip", "i", "--delete", str(self.repo), "default", str(self.repo))
+            out = run_jjw(self.repo, "i", "--delete", self.row("idle"), self.row("wip"), self.row("default"))
+        self.assertIn("workspace idle  deleted", out)
+        self.assertIn("workspace wip  deleted", out)
+        self.assertIn("current workspace; kept", out)
+        self.assertEqual(set(self.states()), {"default", "wipc"})
+
+    def test_delete_keeps_store(self):
+        row = self.row("default")
+        with mock.patch("builtins.input", return_value="y"):
+            out = run_jjw(self.tmp / "wip", "i", "--delete", row)
         self.assertIn("holds the repo store; kept", out)
 
 

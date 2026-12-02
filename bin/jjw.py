@@ -86,13 +86,17 @@ def cmd_i(repos: list[Repo], args: argparse.Namespace) -> None:
         print("\n".join([interactive.KEYS, *(report_line(*r) for r in results)] if results else
                         [interactive.KEYS, colorize("nothing to move", "dim")]))
     elif args.delete:
-        repo_path, name, root = args.delete
-        repo = repo_at(repo_path)
-        if input(f"delete workspace {name} at {root}? [y/N] ").strip().lower() != "y":
+        targets = [row.split("\t")[:3] for row in args.delete]
+        print("\n".join(f"  {name}  {root}" for _, name, root in targets))
+        if input(f"delete {len(targets)} workspace(s)? [y/N] ").strip().lower() != "y":
             return
-        status, message = interactive.delete(repo, name, root)
-        report(repo, status, message)
-        if status == "failed":
+        failed = False
+        for repo_path, name, root in targets:
+            repo = repo_at(repo_path)
+            status, message = interactive.delete(repo, name, root)
+            report(repo, status, message)
+            failed = failed or status == "failed"
+        if failed:
             input("press enter")
     else:
         root = interactive.pick(os.path.realpath(__file__), jj_repos)
@@ -128,7 +132,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     i.add_argument("dirs", nargs="*", default=[d for d in os.environ.get(interactive.REPOS_ENV, "").split(os.pathsep) if d])
     i.add_argument("--list", action="store_true", help=argparse.SUPPRESS)
     i.add_argument("--trunk", choices=("all", "idle"), help=argparse.SUPPRESS)
-    i.add_argument("--delete", nargs=3, help=argparse.SUPPRESS)
+    i.add_argument("--delete", nargs="+", metavar="ROW", help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
 

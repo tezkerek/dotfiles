@@ -11,7 +11,7 @@ from .proc import pmap
 from .style import colorize
 
 REPOS_ENV = "JJW_REPOS"
-KEYS = "enter: cd · ctrl-t: all to trunk · ctrl-u: idle to trunk · ctrl-d: delete"
+KEYS = "enter: cd · tab: select · ctrl-t: all to trunk · ctrl-u: idle to trunk · ctrl-d: delete selected"
 STATES = {"wip": ("●", "yellow"), "idle": ("○", "dim"), "trunk": ("✓", "green")}
 
 
@@ -55,12 +55,13 @@ def pick(jjw: str, repos: list[JjRepo]) -> Optional[str]:
         f"start:{reload}",
         f"ctrl-t:transform-header({cmd('--trunk', 'all')})+{reload}",
         f"ctrl-u:transform-header({cmd('--trunk', 'idle')})+{reload}",
-        f"ctrl-d:execute({cmd('--delete')} {{1}} {{2}} {{3}})+{reload}",
+        f"ctrl-d:execute({cmd('--delete')} {{+}})+clear-selection+{reload}",
+        "enter:clear-selection+accept",
     ]
     preview = "jj -R {3} --ignore-working-copy --color=always log -r 'trunk()..@ | trunk()'"
     env = {**os.environ, REPOS_ENV: os.pathsep.join(str(r.path) for r in repos), "CLICOLOR_FORCE": "1"}
     p = subprocess.run(
-        ["fzf", "--ansi", "--reverse", "--delimiter", "\t", "--with-nth", "4..", "--accept-nth", "3",
+        ["fzf", "--ansi", "--multi", "--reverse", "--delimiter", "\t", "--with-nth", "4..", "--accept-nth", "3",
          "--header", KEYS, "--preview", preview, "--preview-window", "down,60%",
          *(arg for b in binds for arg in ("--bind", b))],
         input="", stdout=subprocess.PIPE, text=True, env=env,
