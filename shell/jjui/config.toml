@@ -144,3 +144,56 @@ action = "rebase_source_onto_trunk"
 key = "T"
 scope = "revisions"
 desc = "rebase revision and descendants onto trunk"
+
+[[actions]]
+name = "workspaces"
+lua = """
+local current = jj({ "root", "--ignore-working-copy" })
+local out, err = jj({ "workspace", "list", "--ignore-working-copy", "-T", [[name ++ " " ++ self.root() ++ "\\n"]] })
+if err then
+  flash({ text = err, error = true })
+  return
+end
+local update_stale = "update stale working copy"
+local options, workspaces = { update_stale }, {}
+for _, line in ipairs(split_lines(out)) do
+  local name, root = line:match("^(%S+) (.+)$")
+  local store = io.open(root .. "/.jj/repo/store")
+  if store then
+    store:close()
+  elseif root ~= current then
+    local label = "delete " .. name .. "  " .. root
+    table.insert(options, label)
+    workspaces[label] = { name = name, root = root }
+  end
+end
+local choice = choose({ title = "workspaces", options = options })
+if choice == update_stale then
+  local _, err = jj({ "workspace", "update-stale" })
+  if err then
+    flash({ text = err, error = true })
+    return
+  end
+  flash("updated stale working copy")
+  revisions.refresh()
+  return
+end
+local ws = workspaces[choice or ""]
+if not ws then return end
+if choose({ title = "delete " .. ws.root .. "?", options = { "no", "yes" } }) ~= "yes" then return end
+jj({ "-R", ws.root, "util", "snapshot" })
+local _, err = jj({ "workspace", "forget", ws.name })
+if err then
+  flash({ text = err, error = true })
+  return
+end
+os.execute("rm -rf '" .. ws.root:gsub("'", "'\\\\''") .. "'")
+flash("deleted " .. ws.root)
+revisions.refresh()
+"""
+
+[[bindings]]
+action = "workspaces"
+key = "w"
+scope = "revisions"
+desc = "workspaces"
