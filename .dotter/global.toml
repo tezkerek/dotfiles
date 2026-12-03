@@ -78,6 +78,7 @@ username = "tezkerek"
 "bin/tmux-claude-status"  = "$XDG_BIN_HOME/tmux-claude-status"
 "bin/tmux-codex-pane"     = "$XDG_BIN_HOME/tmux-codex-pane"
 "bin/tmux-switch-session" = "$XDG_BIN_HOME/tmux-switch-session"
+"bin/tmux-jjui"           = "$XDG_BIN_HOME/tmux-jjui"
 "shell/gitconfig"         = "$XDG_CONFIG_HOME/git/config"
 "bin/git-picked"          = "$XDG_BIN_HOME/git-picked"
 "bin/jjw.py"              = { target = "$XDG_BIN_HOME/jjw", type = "symbolic" }

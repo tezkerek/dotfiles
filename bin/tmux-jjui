@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=""
+dir="$PWD"
+while [[ -n "$dir" ]]; do
+    [[ -d "$dir/.jj" ]] && { repo="$dir"; break; }
+    dir="${dir%/*}"
+done
+key="${repo:-$PWD}"
+
+socket=""
+if command -v dtach >/dev/null; then
+    socket_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/jjui-$(id -u)"
+    mkdir -p -m 700 "$socket_dir"
+    socket="$socket_dir/$(cksum <<<"$key" | cut -d' ' -f1).sock"
+fi
+
+if [[ -z "$repo" ]] && ! [[ -S "$socket" ]]; then
+    set +e
+    repo=$(fd --hidden --type d --max-depth 4 --exclude node_modules '^\.jj$' . \
+        | sed -e 's|^\./||' -e 's|/\.jj/*$||' | sort \
+        | fzf --reverse --select-1 --exit-0 --header="jjui repo │ $PWD" \
+            --preview='jj -R {} log --color=always --ignore-working-copy' --preview-window=right,60%)
+    set -e
+    if [[ -z "$repo" ]]; then
+        tmux display-message "No jj repo selected under $PWD"
+        exit 0
+    fi
+    repo=$(realpath "$repo")
+fi
+
+[[ -n "$repo" ]] && cd "$repo"
+if [[ -z "$socket" ]]; then
+    exec jjui
+fi
+JJUI_DTACH=1 exec dtach -A "$socket" -E -r winch jjui

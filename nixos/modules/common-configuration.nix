@@ -78,6 +78,7 @@
     btop
     delta
     difftastic
+    dtach
     dotter
     dua
     duf
