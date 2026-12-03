@@ -144,3 +144,25 @@ action = "rebase_source_onto_trunk"
 key = "T"
 scope = "revisions"
 desc = "rebase revision and descendants onto trunk"
+
+[[actions]]
+name = "hide_or_quit"
+lua = """
+if os.getenv("JJUI_DTACH") then
+  os.execute("tmux display-popup -C")
+else
+  jjui.builtin.ui.quit()
+end
+"""
+
+[[bindings]]
+action = "hide_or_quit"
+key = "q"
+scope = "ui"
+desc = "hide popup or quit"
+
+[[bindings]]
+action = "ui.quit"
+key = "Q"
+scope = "ui"
+desc = "quit"
