@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+state_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-workspace"
+
+repo_root() {
+  local dir=$1
+  while [ "$dir" != / ] && [ -n "$dir" ]; do
+    if [ -e "$dir/.jj" ] || [ -e "$dir/.git" ]; then
+      printf '%s\n' "$dir"
+      return
+    fi
+    dir=$(dirname "$dir")
+  done
+}
+
+case "${1:-}" in
+  record)
+    input=$(cat)
+    session=$(jq -r '.session_id // empty' <<<"$input")
+    file=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input")
+    [ -n "$session" ] && [ -n "$file" ] || exit 0
+    root=$(repo_root "$(dirname "$file")")
+    [ -n "$root" ] || exit 0
+    mkdir -p "$state_dir"
+    printf '%s\n' "$root" >"$state_dir/$session"
+    ;;
+  root)
+    repo_root "$2"
+    ;;
+  get)
+    cat "$state_dir/$2" 2>/dev/null || true
+    ;;
+  clear)
+    session=$(jq -r '.session_id // empty')
+    [ -z "$session" ] || rm -f "$state_dir/$session"
+    ;;
+  *)
+    echo "usage: claude-workspace record|get <session-id>|root <dir>|clear" >&2
+    exit 2
+    ;;
+esac
