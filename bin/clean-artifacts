@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<EOF
+Usage: clean-artifacts [-y] [-o <age>] [<dir>...]
+
+List build artifact directories under each <dir> (default: .) and their sizes:
+  - node_modules
+  - .venv that contains a pyvenv.cfg
+  - bin and obj next to a .csproj or .fsproj
+  - target next to a Cargo.toml
+
+Uses fd and dua when available.
+
+Options:
+  -y        Delete the listed directories
+  -o <age>  Only list directories with no file modified in the last <age>.
+            Units: m (minutes), h (hours), d (days), w (weeks). Example: 5d
+  -h        Show this help
+EOF
+}
+
+to_minutes() {
+    if [[ ! $1 =~ ^[0-9]+[mhdw]$ ]]; then
+        echo "Invalid age: $1" >&2
+        exit 2
+    fi
+    local n=$((10#${1%?}))
+    case $1 in
+        *m) echo "$n" ;;
+        *h) echo $((n * 60)) ;;
+        *d) echo $((n * 1440)) ;;
+        *w) echo $((n * 10080)) ;;
+    esac
+}
+
+have() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+delete=false
+older_minutes=0
+while getopts yo:h opt; do
+    case $opt in
+        y) delete=true ;;
+        o) older_minutes=$(to_minutes "$OPTARG") ;;
+        h) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ $# -gt 0 ] || set -- .
+
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+
+find_candidates() {
+    if have fd; then
+        fd -HI --prune -E .git -E .jj -E target -E bin -E obj \
+            '^(node_modules|\.venv|.*\.[cf]sproj|Cargo\.toml)$' "$@"
+    else
+        find "$@" \( -name .git -o -name .jj -o -name target -o -name bin -o -name obj \) -prune \
+            -o \( -name node_modules -o -name .venv \) -type d -prune -print \
+            -o \( -name '*.csproj' -o -name '*.fsproj' -o -name Cargo.toml \) -type f -print
+    fi
+}
+
+to_artifact_dirs() {
+    while IFS= read -r path; do
+        path=${path%/}
+        dir=${path%/*}
+        case $path in
+            */node_modules) printf '%s\n' "$path" ;;
+            */.venv) if [ -f "$path/pyvenv.cfg" ]; then printf '%s\n' "$path"; fi ;;
+            */Cargo.toml) printf '%s\n' "$dir/target" ;;
+            *) printf '%s\n%s\n' "$dir/bin" "$dir/obj" ;;
+        esac
+    done | sort -u | while IFS= read -r dir; do
+        [ -d "$dir" ] && printf '%s\n' "$dir"
+    done
+}
+
+keep_old() {
+    if [ "$older_minutes" -eq 0 ]; then
+        cat
+        return
+    fi
+    local recent='find "$2" -mindepth 1 -mmin "-$1" -print -quit'
+    if have fd; then
+        recent='fd -HI --changed-within "$1min" --max-results 1 . "$2"'
+    fi
+    tr '\n' '\0' |
+        xargs -0 -n 1 -P "$jobs" sh -c '[ -n "$('"$recent"')" ] || printf "%s\n" "$2"' _ "$older_minutes" |
+        sort
+}
+
+dirs=()
+while IFS= read -r dir; do
+    dirs+=("$dir")
+done < <(find_candidates "$@" | to_artifact_dirs | keep_old)
+
+if [ ${#dirs[@]} -eq 0 ]; then
+    echo "No artifact directories found"
+    exit 0
+fi
+
+if have dua && [ ${#dirs[@]} -gt 1 ]; then
+    dua aggregate "${dirs[@]}"
+else
+    du -sk "${dirs[@]}" | sort -n | awk -F '\t' '
+        function human(kb,   i) {
+            split("K M G T", unit, " "); i = 1
+            while (kb >= 1024 && i < 4) { kb /= 1024; i++ }
+            return sprintf("%.1f%s", kb, unit[i])
+        }
+        { total += $1; printf "%8s  %s\n", human($1), $2 }
+        END { printf "%8s  total\n", human(total) }'
+fi
+
+if $delete; then
+    printf '%s\0' "${dirs[@]}" | xargs -0 -n 1 -P "$jobs" rm -rf
+    echo "Deleted ${#dirs[@]} directories"
+else
+    echo "Run with -y to delete ${#dirs[@]} directories"
+fi
