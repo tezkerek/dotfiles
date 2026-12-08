@@ -65,6 +65,7 @@ username = "tezkerek"
 [shell.files]
 "shell/zsh/zshenv"        = "$HOME/.zshenv"
 "shell/zsh/zshrc"         = "$XDG_CONFIG_HOME/zsh/.zshrc"
+"shell/zsh/startup-timer.zsh" = "$XDG_CONFIG_HOME/zsh/.zshenv"
 "shell/zsh/functions.zsh" = "$XDG_CONFIG_HOME/zsh/functions.zsh"
 "shell/zsh/fzf.zsh"       = "$XDG_CONFIG_HOME/zsh/fzf.zsh"
 "shell/zsh/p10k.zsh"      = "$XDG_CONFIG_HOME/zsh/p10k.zsh"

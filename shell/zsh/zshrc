@@ -1,3 +1,6 @@
+(( $+functions[_startup_mark] )) || function _startup_mark { : }
+_startup_mark zprofile
+
 function {
     ###############
     # Zsh options
@@ -139,6 +142,7 @@ function {
     zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}
     zstyle ':completion:*' menu no
     zstyle ':completion:*:descriptions' format '[%d]'
+    _startup_mark 'options, functions, bindings'
 
     ###############
     # Plugins
@@ -169,41 +173,73 @@ function {
 
     if [[ -f "$ZINIT_HOME/zinit.zsh" ]]; then
         source "${ZINIT_HOME}/zinit.zsh"
+        _startup_mark zinit
 
         zinit ice depth=1 ver="604f19a9eaa18e76db2e60b8d446d5f879065f90"
         zinit light romkatv/powerlevel10k
+        _startup_mark romkatv/powerlevel10k
 
         zinit ice depth=1 ver="ee1d11b68c38dec24c22b1c51a45e8a815a79756" \
             pick="async.zsh"
         zinit load mafredri/zsh-async
+        _startup_mark mafredri/zsh-async
 
         zinit ice depth=1 ver="7a37fadf921e89edac941dcc615342009149b07e"
         zinit load wfxr/forgit
+        _startup_mark wfxr/forgit
 
         zinit ice depth=1 ver="f5c4a57b49c03136ca2dc5e2534ef62a39904f64" \
             as=program pick="bin/git-fuzzy"
         zinit light bigH/git-fuzzy
+        _startup_mark bigH/git-fuzzy
 
         zinit ice depth=1 ver="0983009f8666f11e91a2ee1f88cfdb748d14f656"
         zinit light Aloxaf/fzf-tab
+        _startup_mark Aloxaf/fzf-tab
     fi
 
     source $ZDOTDIR/fzf.zsh
+    _startup_mark fzf.zsh
     [[ -e $ZDOTDIR/macos.zsh ]] && source $ZDOTDIR/macos.zsh
+    _startup_mark macos.zsh
 
     fpath=($ZDOTDIR/completions $fpath)
     autoload -Uz compinit
     compinit
+    _startup_mark compinit
 
     # zinit's zi alias conflicts with zoxide
     (( ${+aliases[zi]} )) && unalias zi
 
     (( $+commands[zoxide] )) && eval "$(zoxide init zsh)"
+    _startup_mark zoxide
     (( $+commands[mcfly] )) && eval "$(mcfly init zsh)"
+    _startup_mark mcfly
     (( $+commands[jj] )) && source <(COMPLETE=zsh jj)
+    _startup_mark 'jj completion'
 
     # Prompt
     export PS1="%F{yellow} %~  %f"
     export RPS1="%(?..%F{red}[%?])"
     F=$XDG_CONFIG_HOME/zsh/p10k.zsh && [[ -f $F ]] && source $F
+    _startup_mark p10k.zsh
 }
+
+function _startup_report {
+    add-zsh-hook -d precmd _startup_report
+    _startup_mark 'first prompt'
+    local -F total=$(( EPOCHREALTIME - _startup_begin ))
+    if (( total > ${ZSH_STARTUP_REPORT_THRESHOLD:-2} )); then
+        printf '\e[33mShell startup took %.2fs:\e[0m\n' $total
+        local name secs
+        for name secs in $_startup_marks; do
+            printf '  %6.0fms  %s\n' $(( secs * 1000 )) $name
+        done
+    fi
+    unset _startup_marks _startup_begin _startup_last
+    unfunction _startup_mark _startup_report
+}
+if (( $+_startup_begin )); then
+    autoload -Uz add-zsh-hook
+    add-zsh-hook precmd _startup_report
+fi

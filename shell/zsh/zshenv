@@ -4,6 +4,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
 export XDG_BIN_HOME="$HOME/.local/bin"
 
 export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
+[[ -r $ZDOTDIR/.zshenv ]] && source $ZDOTDIR/.zshenv
 
 export GHCUP_USE_XDG_DIRS=true
 # Virtualenv
@@ -20,3 +21,5 @@ export _JAVA_OPTIONS="$_JAVA_OPTIONS -Dawt.useSystemAAFontSettings=on -Dswing.aa
 
 typeset -U PATH path
 path=($XDG_BIN_HOME $path)
+
+(( $+functions[_startup_mark] )) && _startup_mark zshenv
