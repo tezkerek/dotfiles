@@ -4,6 +4,7 @@
 
 # Homebrew completions
 if type brew &>/dev/null; then
-    local brewpath=$(brew --prefix)/share/zsh-completions
-    FPATH=$brewpath:$FPATH
+    local brewprefix=$(brew --prefix)
+    typeset -gU fpath
+    fpath=($brewprefix/share/zsh-completions $brewprefix/share/zsh/site-functions $fpath)
 fi
