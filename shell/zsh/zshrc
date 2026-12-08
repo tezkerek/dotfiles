@@ -217,6 +217,8 @@ function {
     _startup_mark mcfly
     (( $+commands[jj] )) && source <(COMPLETE=zsh jj)
     _startup_mark 'jj completion'
+    [[ -r $ZDOTDIR/local.zsh ]] && source $ZDOTDIR/local.zsh
+    _startup_mark local.zsh
 
     # Prompt
     export PS1="%F{yellow} %~  %f"
