@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+
+import json
+import re
+import shlex
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Optional
+
+
+LEGACY_CELL = re.compile(r"(\d+)x(\d+),(\d+),(\d+)(?:,(\d+)|([\[{]))")
+LEGACY_SPLITS = {"h": ("{", "}"), "v": ("[", "]")}
+
+
+@dataclass
+class Column:
+    width: int
+    panes: list
+    cell: Optional[dict] = None
+
+
+def read_legacy_cell(layout, start):
+    match = LEGACY_CELL.match(layout, start)
+    width, height, left, top = map(int, match.groups()[:4])
+    cell = {"w": width, "h": height, "x": left, "y": top}
+    end = match.end()
+    if match[5] is not None:
+        return dict(cell, t="p", I="%" + match[5]), end
+
+    cell["t"] = "h" if match[6] == "{" else "v"
+    cell["c"] = []
+    while True:
+        child, end = read_legacy_cell(layout, end)
+        cell["c"].append(child)
+        if layout[end] != ",":
+            return cell, end + 1
+        end += 1
+
+
+def write_legacy_cell(cell):
+    geometry = f"{cell['w']}x{cell['h']},{cell['x']},{cell['y']}"
+    if cell["t"] == "p":
+        return geometry + "," + cell["I"][1:]
+    opening, closing = LEGACY_SPLITS[cell["t"]]
+    return geometry + opening + ",".join(map(write_legacy_cell, cell["c"])) + closing
+
+
+def write_legacy_layout(root):
+    body = write_legacy_cell(root)
+    checksum = 0
+    for byte in body.encode("ascii"):
+        checksum = ((checksum >> 1) + ((checksum & 1) << 15) + byte) & 0xFFFF
+    return f"{checksum:04x},{body}"
+
+
+def split_sizes(total, count):
+    size, remainder = divmod(total - (count - 1), count)
+    return [size + (index < remainder) for index in range(count)]
+
+
+def flatten(cell, splits):
+    if cell["t"] in splits:
+        for child in cell["c"]:
+            yield from flatten(child, splits)
+    else:
+        yield cell
+
+
+def split_cell(split, children, width, height, left, top):
+    if len(children) == 1:
+        return children[0]
+    return dict(t=split, c=children, w=width, h=height, x=left, y=top)
+
+
+def minimum_size(cell, dimension):
+    if cell["t"] == "p":
+        return 1
+    sizes = [minimum_size(child, dimension) for child in cell["c"]]
+    split = "h" if dimension == "w" else "v"
+    if cell["t"] == split:
+        return sum(sizes) + len(sizes) - 1
+    return max(sizes)
+
+
+def fit_sizes(total, minimums, weights):
+    available = total - sum(minimums) - (len(minimums) - 1)
+    weights = weights if any(weights) else [1] * len(minimums)
+    remaining_weight = sum(weights)
+    sizes = []
+    for minimum, weight in zip(minimums, weights):
+        extra = (available * weight + remaining_weight - 1) // remaining_weight if weight else 0
+        sizes.append(minimum + extra)
+        available -= extra
+        remaining_weight -= weight
+    return sizes
+
+
+def resize_cell(cell, width, height, left, top):
+    cell.update(w=width, h=height, x=left, y=top)
+    if cell["t"] == "p":
+        return
+
+    horizontal = cell["t"] == "h"
+    dimension = "w" if horizontal else "h"
+    children = cell["c"]
+    minimums = [minimum_size(child, dimension) for child in children]
+    weights = [child[dimension] - minimum for child, minimum in zip(children, minimums)]
+    sizes = fit_sizes(width if horizontal else height, minimums, weights)
+    for child, size in zip(children, sizes):
+        if horizontal:
+            resize_cell(child, size, height, left, top)
+            left += size + 1
+        else:
+            resize_cell(child, width, size, left, top)
+            top += size + 1
+
+
+def build_layout(root, columns):
+    left = root["x"]
+    cells = []
+    for column in columns:
+        cell = column.cell
+        if cell is None:
+            cell = split_cell("v", column.panes, column.width, root["h"], left, root["y"])
+        resize_cell(cell, column.width, root["h"], left, root["y"])
+        cells.append(cell)
+        left += column.width + 1
+    return split_cell("h", cells, root["w"], root["h"], root["x"], root["y"])
+
+
+def size_stack(column, height):
+    column.cell = None
+    minimums = [minimum_size(cell, "h") for cell in column.panes]
+    sizes = fit_sizes(height, minimums, [1] * len(column.panes))
+    for cell, size in zip(column.panes, sizes):
+        cell["h"] = size
+
+
+def toggle_stack(columns, index, direction, focus, height):
+    column = columns[index]
+    neighbor = index + direction
+    if len(column.panes) > 1:
+        left_width, right_width = split_sizes(column.width, 2)
+        remaining = [cell for cell in column.panes if cell is not focus]
+        minimum_width = max(minimum_size(cell, "w") for cell in remaining)
+        preferred_width = left_width if direction < 0 else right_width
+        new_width = min(preferred_width, column.width - minimum_width - 1)
+        if new_width < 1:
+            return False
+        column.panes = remaining
+        new_column = Column(new_width, [focus])
+        column.width -= new_width + 1
+        columns.insert(index if direction < 0 else index + 1, new_column)
+        size_stack(new_column, height)
+        size_stack(column, height)
+        return True
+
+    if not 0 <= neighbor < len(columns):
+        return False
+    target = columns[neighbor]
+    minimum_height = sum(minimum_size(cell, "h") + 1 for cell in target.panes) + 1
+    if height < minimum_height:
+        return False
+    target.width += column.width + 1
+    target.panes.append(focus)
+    columns.pop(index)
+    size_stack(target, height)
+    return True
+
+
+def change_columns(root, action, direction, pane_id):
+    columns = [Column(cell["w"], list(cell["c"]) if cell["t"] == "v" else [cell], cell)
+               for cell in flatten(root, "h")]
+
+    if action == "balance":
+        if (len(columns) < 2 or all(len(column.panes) == 1 for column in columns)
+                or any(cell["t"] != "p" for column in columns
+                       for cell in flatten(column.cell, "v"))):
+            return None
+        for column, width in zip(columns, split_sizes(root["w"], len(columns))):
+            column.width = width
+        return build_layout(root, columns)
+
+    focused = next(
+        ((index, pane) for index, column in enumerate(columns) for pane in flatten(column.cell, "hv")
+         if pane["I"] == pane_id),
+        None,
+    )
+    if focused is None:
+        return None
+    index, pane = focused
+    if action == "toggle":
+        if not toggle_stack(columns, index, direction, pane, root["h"]):
+            return None
+    else:
+        neighbor = index + direction
+        if not 0 <= neighbor < len(columns):
+            return None
+        columns[index], columns[neighbor] = columns[neighbor], columns[index]
+    return build_layout(root, columns)
+
+
+def pane_path(cell, pane_id):
+    if cell["t"] == "p":
+        return [cell] if cell["I"] == pane_id else []
+    for child in cell["c"]:
+        path = pane_path(child, pane_id)
+        if path:
+            return [cell, *path]
+    return []
+
+
+def change_layout(root, action, direction, pane_id):
+    if action == "balance":
+        return change_columns(root, action, direction, pane_id)
+
+    path = pane_path(root, pane_id)
+    if len(path) < 2:
+        return None
+
+    index = len(path) - 2
+    if action == "swap" and path[index]["t"] == "v":
+        index -= 1
+        if index < 0 or path[index]["t"] != "h":
+            return None
+
+    while index > 0 and path[index]["t"] == path[index - 1]["t"] == "h":
+        index -= 1
+
+    region = path[index]
+    updated = change_columns(region, action, direction, pane_id)
+    if updated is None or index == 0:
+        return updated
+
+    siblings = path[index - 1]["c"]
+    siblings[siblings.index(region)] = updated
+    return root
+
+
+def legacy_swaps(root, pane_order):
+    wanted_order = [pane["I"] for pane in flatten(root, "hv")]
+    if set(wanted_order) != set(pane_order):
+        return None
+
+    placed = pane_order.copy()
+    swaps = []
+    for index, pane in enumerate(wanted_order):
+        current = placed[index]
+        if current == pane:
+            continue
+        other_index = placed.index(pane, index + 1)
+        placed[index], placed[other_index] = pane, current
+        swaps.append(shlex.join(["swap-pane", "-d", "-s", current, "-t", pane]))
+    return swaps
+
+
+def main():
+    action, direction, pane, layout = sys.argv[1:]
+    json_layout = layout.startswith("{")
+    if json_layout:
+        state = json.loads(layout)
+        root = state.get("L")
+    else:
+        root = read_legacy_cell(layout, 5)[0] if layout else None
+
+    updated = change_layout(root, action, int(direction), pane) if root else None
+    pane_swaps = []
+    if updated is None:
+        if action != "balance":
+            return 0
+        updated_layout = "-E"
+    elif json_layout:
+        state["L"] = updated
+        updated_layout = json.dumps(state, separators=(",", ":"))
+    else:
+        updated_layout = write_legacy_layout(updated)
+        pane_order = subprocess.check_output(
+            ["tmux", "list-panes", "-t", pane, "-F", "#{pane_id}"], text=True
+        ).splitlines()
+        pane_swaps = legacy_swaps(updated, pane_order)
+        if pane_swaps is None:
+            return 0
+
+    escaped_layout = "".join(
+        f"#{{a:{ord(char)}}}" if char in "#,{}" else char for char in layout
+    )
+    unchanged = "#{==:#{window_layout}," + escaped_layout + "}"
+    select_layout = shlex.join(["select-layout", "-t", pane, updated_layout])
+    commands = " ; ".join([select_layout, *pane_swaps])
+    return subprocess.call(["tmux", "if-shell", "-F", "-t", pane, unchanged, commands])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
