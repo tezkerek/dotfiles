@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "tmux-agent-status codex working" }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "tmux-agent-status codex working" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "tmux-agent-status codex done" }] }
+    ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "tmux-agent-status codex clear" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "tmux-agent-status codex clear" }] }
+    ]
+  }
+}

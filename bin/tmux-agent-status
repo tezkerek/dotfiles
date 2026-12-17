@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ -n "${TMUX:-}" ]] || exit 0
+
+clear_status() {
+  tmux set -pu -t "$1" @agent \; set -pu -t "$1" @agent_thread
+}
+
+thread=
+case "$1" in
+  seen)
+    tmux list-panes -t "$2" -F '#{pane_id}' -f '#{==:#{@agent},done}' |
+      while read -r pane; do
+        clear_status "$pane"
+      done
+    exit 0
+    ;;
+  claude)
+    [[ "${CLAUDE_CODE_ENTRYPOINT:-cli}" == cli ]] || exit 0
+    pane=${TMUX_PANE:-}
+    [[ -n "$pane" ]] || exit 0
+    ;;
+  codex)
+    thread=$(jq -er '.session_id // empty') || exit 0
+    [[ -n "$thread" ]] || exit 0
+    if [[ "$2" == clear ]]; then
+      pane=$(tmux list-panes -a -F '#{pane_id} #{@agent_thread}' |
+        awk -v thread="$thread" '$2 == thread {print $1}')
+      [[ "$pane" =~ ^%[0-9]+$ ]] || exit 0
+    else
+      pane=$(tmux-codex-pane "$thread") || exit 0
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+
+state=$2
+if [[ "$state" == done && "$(tmux display -p -t "$pane" '#{&&:#{window_active},#{session_attached}}')" == 1 ]]; then
+  state=clear
+fi
+
+if [[ "$state" == clear ]]; then
+  clear_status "$pane"
+else
+  tmux set -p -t "$pane" @agent "$state" \; set -p -t "$pane" @agent_thread "$thread"
+fi
