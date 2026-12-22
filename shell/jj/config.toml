@@ -13,6 +13,8 @@ graph.style = "ascii-large"
 "working_copy bookmarks" = { fg = "black", bg = "bright magenta" }
 "bookmarks untracked" = { fg = "black", bg = "blue" }
 "working_copy bookmarks untracked" = { fg = "black", bg = "bright blue" }
+"bookmarks untracked_remote" = { fg = "yellow", bg = "default", bold = false }
+"working_copy bookmarks untracked_remote" = { fg = "bright yellow" }
 "mine author name" = { fg = "green" }
 
 [revset-aliases]
@@ -58,9 +60,9 @@ lgdiv = ["util", "exec", "--", "zsh", "-c", """
 'format_bookmarks(commit)' = '''
 commit.bookmarks().map(|b| label(
   if(
-    (b.remote() && !b.tracked())
-      || (!b.remote() && b.synced() && !commit.contained_in("tracked_remote_bookmarks()")),
-    "untracked",
+    b.remote() && !b.tracked(),
+    "untracked_remote",
+    if(!b.remote() && b.synced() && !commit.contained_in("tracked_remote_bookmarks()"), "untracked"),
   ),
   b,
 ))
