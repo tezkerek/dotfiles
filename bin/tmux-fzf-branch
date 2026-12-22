@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ -z "${TMUX-}" ]] && { echo "Must run inside tmux." >&2; exit 1; }
+pane_id=${1:-$(tmux display-message -p '#{pane_id}')}
+
+if command -v jj >/dev/null 2>&1 && jj --ignore-working-copy root >/dev/null 2>&1; then
+    vcs=jj
+elif git rev-parse --git-dir >/dev/null 2>&1; then
+    vcs=git
+elif command -v jj >/dev/null 2>&1; then
+    repo=$("$(dirname "$0")/tmux-jjui" --pick-repo "jj bookmark repo") || exit 0
+    cd "$repo"
+    vcs=jj
+else
+    tmux display-message -t "$pane_id" "No Git or jj repository"
+    exit 0
+fi
+
+if [[ $vcs == jj ]]; then
+    preview='jj --ignore-working-copy --color always log -n 25 -r {2}'
+    entries=$(jj --ignore-working-copy --color always bookmark list --all-remotes -T '
+        if(!remote || (remote != "git" && name != "HEAD" && !synced),
+            added_targets.filter(|commit| commit).map(|target| concat(
+                stringify(target.committer().timestamp().format("%s%.f")), "\t",
+                name, "\t", remote, "\t",
+                "::(", stringify(added_targets.filter(|commit| commit).map(|commit| commit.commit_id()).join(" | ")), ")\t",
+                if(tracked, "tracked"), "\t",
+                label(
+                    if(target.current_working_copy(), "working_copy"),
+                    label("bookmarks", label(
+                        if(
+                            remote && !tracked,
+                            "untracked_remote",
+                            if(!remote && synced && !target.contained_in("tracked_remote_bookmarks()"), "untracked"),
+                        ),
+                        concat(name, if(remote, concat("@", remote))),
+                    )),
+                ), "\t",
+                label(
+                    if(target.current_working_copy(), "working_copy"),
+                    label("timestamp", stringify(target.committer().timestamp().ago())),
+                ), "\t",
+                stringify(target.committer().timestamp().ago()), "\t",
+                stringify(target.description().first_line()), "\n"
+            )).join("")
+        )
+    ')
+else
+    preview='git log --color=always --graph --oneline --decorate -n 25 {2} --'
+    git_remotes=$(git remote)
+    entries=$(git -c core.warnAmbiguousRefs=true for-each-ref --format='%(committerdate:unix)%09%(refname)%09%(symref)%09%(objectname)%09%(upstream)%09%(refname:short)%09%(committerdate:relative)%09%(subject)' refs/heads refs/remotes)
+fi
+
+entries=$(printf '%s\n' "$entries" | LC_ALL=C sort -t $'\t' -k1,1nr | TMUX_FZF_GIT_REMOTES="${git_remotes-}" awk -F '\t' -v vcs="$vcs" '
+    BEGIN {
+        split(ENVIRON["TMUX_FZF_GIT_REMOTES"], configured_remotes, "\n")
+        split("32 36 33", colors, " ")
+    }
+    NF >= 6 {
+        name = branch = $2
+        remote = $3
+        details = $0
+        sub(/^([^\t]*\t){5}/, "", details)
+        if (vcs == "git") {
+            if ($3 != "") next
+            name = $6
+            sub(/^[^\t]*\t/, "", details)
+            sub(/^refs\/(heads|remotes)\//, "", branch)
+            if ($2 ~ /^refs\/remotes\//) {
+                for (i in configured_remotes) {
+                    candidate = configured_remotes[i]
+                    if (index(branch, candidate "/") == 1 && length(candidate) > length(remote)) remote = candidate
+                }
+                if (remote == "") {
+                    remote = branch
+                    sub(/\/.*/, "", remote)
+                }
+                if (index(branch, remote "/") == 1) branch = substr(branch, length(remote) + 2)
+                if (branch == "HEAD") next
+            } else if ($5 != "") {
+                tracked_refs[$5] = 1
+            }
+        } else {
+            if (seen[branch SUBSEP remote]++) next
+            if (remote != "") name = branch "@" remote
+            if ($5 == "tracked") tracked_refs[branch SUBSEP remote] = 1
+            styled_names[NR] = $6
+            styled_ages[NR] = $7
+            sub(/^[^\t]*\t[^\t]*\t/, "", details)
+        }
+
+        key = branch SUBSEP $4
+        if (remote == "") local_tips[key] = 1
+        tip[NR] = key
+        is_remote[NR] = remote != ""
+        ref[NR] = vcs == "git" ? $2 : branch SUBSEP remote
+        names[NR] = name
+        targets[NR] = $4
+        ages[NR] = $(vcs == "git" ? 7 : 8)
+        subjects[NR] = substr(details, length(ages[NR]) + 2)
+    }
+    END {
+        for (i = 1; i <= NR; i++) {
+            if (!(i in names) || (is_remote[i] && tip[i] in local_tips)) continue
+            category[i] = is_remote[i] ? (ref[i] in tracked_refs ? 2 : 3) : 1
+            if (length(names[i]) > name_width) name_width = length(names[i])
+            if (length(ages[i]) > age_width) age_width = length(ages[i])
+        }
+        for (group = 1; group <= 3; group++) {
+            for (i = 1; i <= NR; i++) {
+                if (!(i in category) || category[i] != group) continue
+                if (vcs == "git") {
+                    styled_names[i] = sprintf("\033[%sm%s\033[0m", colors[group], names[i])
+                    styled_ages[i] = sprintf("\033[2m%s\033[0m", ages[i])
+                }
+                printf "%s\t%s\t%s%*s\t%s%*s\t%s\n", \
+                    names[i], targets[i], styled_names[i], name_width + 1 - length(names[i]), "", \
+                    styled_ages[i], age_width + 1 - length(ages[i]), "", subjects[i]
+            }
+        }
+    }
+')
+[[ -n "$entries" ]] || exit 0
+
+fzf_binds="alt-j:preview-down,alt-k:preview-up,\
+ctrl-alt-d:preview-half-page-down,ctrl-alt-u:preview-half-page-up,\
+alt-p:toggle-preview,alt-w:toggle-preview-wrap-word"
+
+selection=$(printf '%s\n' "$entries" | fzf --ansi --color=dark --reverse --multi \
+    --delimiter=$'\t' --tabstop=1 --nth=1 --with-nth=3.. --accept-nth=1 \
+    --bind="$fzf_binds" --preview="$preview" --preview-window=down \
+    --header="Tab select │ ↵ insert │ $PWD") || {
+    status=$?
+    [[ $status -eq 1 || $status -eq 130 ]] && exit 0
+    exit "$status"
+}
+[[ -n "$selection" ]] || exit 0
+
+tmux send-keys -t "$pane_id" -l -- "${selection//$'\n'/ } "

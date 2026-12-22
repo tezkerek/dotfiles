@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+pick_repo() {
+    local repo
+    repo=$(fd --hidden --type d --max-depth 4 --exclude node_modules '^\.jj$' . \
+        | sed -e 's|^\./||' -e 's|/\.jj/*$||' | sort \
+        | fzf --color=dark --reverse --select-1 --exit-0 --header="${1:-jjui repo} │ $PWD" \
+            --preview='jj -R {} log --color=always --ignore-working-copy' --preview-window=right,60%) || return
+    [[ -n "$repo" ]] && realpath "$repo"
+}
+
+if [[ ${1-} == --pick-repo ]]; then
+    pick_repo "${2-}"
+    exit
+fi
+
 repo=""
 dir="$PWD"
 while [[ -n "$dir" ]]; do
@@ -17,17 +31,10 @@ if command -v dtach >/dev/null; then
 fi
 
 if [[ -z "$repo" ]] && ! [[ -S "$socket" ]]; then
-    set +e
-    repo=$(fd --hidden --type d --max-depth 4 --exclude node_modules '^\.jj$' . \
-        | sed -e 's|^\./||' -e 's|/\.jj/*$||' | sort \
-        | fzf --reverse --select-1 --exit-0 --header="jjui repo │ $PWD" \
-            --preview='jj -R {} log --color=always --ignore-working-copy' --preview-window=right,60%)
-    set -e
-    if [[ -z "$repo" ]]; then
+    if ! repo=$(pick_repo); then
         tmux display-message "No jj repo selected under $PWD"
         exit 0
     fi
-    repo=$(realpath "$repo")
 fi
 
 [[ -n "$repo" ]] && cd "$repo"
