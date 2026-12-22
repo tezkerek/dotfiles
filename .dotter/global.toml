@@ -88,6 +88,7 @@ username = "tezkerek"
 "shell/gitui"             = "$XDG_CONFIG_HOME/gitui"
 "shell/jj"                = "$XDG_CONFIG_HOME/jj"
 "shell/jjui/config.toml"  = "$XDG_CONFIG_HOME/jjui/config.toml"
+"shell/jjui/config.lua"   = "$XDG_CONFIG_HOME/jjui/config.lua"
 
 
 [waybar]
