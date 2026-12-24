@@ -31,6 +31,7 @@ coalesce(
   latest(bookmarks(exact:"main") | bookmarks(exact:"master") | bookmarks(exact:"trunk"))
 )
 '''
+'trunk_line(tip)' = 'first_ancestors(trunk()) | ((trunk() & first_ancestors(tip)):: & first_ancestors(tip))'
 'closest_bookmark(to)' = 'latest(::to & bookmarks())'
 'closest_pushable(to)' = 'latest(::to & ~description(exact:"") & (~empty() | merges()))'
 'prevb()' = 'latest(closest_bookmark(closest_bookmark(@)-) | trunk())'
@@ -43,6 +44,24 @@ tug = ["bookmark", "move", "--from", "closest_bookmark(@)", "--to", "closest_pus
 orphans = ["log", "-r", "orphaned()"]
 cleanup = ["abandon", "-r", "orphaned()"]
 cleanup-foreign = ["abandon", "-r", "foreign()"]
+cleanup-bookmarks = ["util", "exec", "--", "zsh", "-c", '''
+    if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != --dry-run ]]; }; then
+        printf '%s\n' 'Usage: jj cleanup-bookmarks [--dry-run]' >&2
+        exit 2
+    fi
+
+    cd "$JJ_WORKSPACE_ROOT" || exit 1
+    matches=$(jj bookmark list --ignore-working-copy --color=never -r 'trunk_line(@)' \
+        -T 'if(!remote && !conflict && name != "main" && name != "master" && name != "trunk", "exact:" ++ name ++ "\n")') || exit $?
+    [[ -n $matches ]] || exit 0
+    bookmarks=("${(@f)matches}")
+
+    if [[ $1 == --dry-run ]]; then
+        printf '%s\n' "${bookmarks[@]#exact:}"
+    else
+        jj bookmark forget -- "${bookmarks[@]}"
+    fi
+''', ""]
 lgdiv = ["util", "exec", "--", "zsh", "-c", """
     local input="${1:-$( \
         jj log --no-graph -n1 -r 'closest_bookmark(@)' \

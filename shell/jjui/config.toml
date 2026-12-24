@@ -153,8 +153,7 @@ if empty_only then
     flash({ text = err, error = true })
     return
   end
-  local line = "first_ancestors(" .. commit_id .. ")"
-  trunk_line = "first_ancestors(trunk()) | ((trunk() & " .. line .. "):: & " .. line .. ")"
+  trunk_line = "trunk_line(" .. commit_id .. ")"
 end
 
 local function delete_workspace(ws)
