@@ -95,9 +95,10 @@ if err then
   return
 end
 local delete_empty = "delete empty workspaces along trunk"
+local rebase_empty = "rebase empty workspaces onto trunk"
 local delete_all = "delete all workspaces"
 local update_stale = "update current working copy if stale"
-local options = { delete_empty, delete_all, update_stale }
+local options = { delete_empty, rebase_empty, delete_all, update_stale }
 local registered, workspaces, by_label = {}, {}, {}
 local function shell_quote(path)
   return "'" .. path:gsub("'", "'\\\\''") .. "'"
@@ -141,26 +142,28 @@ if choice == update_stale then
   return
 end
 local ws = by_label[choice]
-local empty_only = choice == delete_empty
+local rebase = choice == rebase_empty
+local empty_only = choice == delete_empty or rebase
 if not ws and not empty_only and choice ~= delete_all then return end
 local title = ws and ("delete " .. ws.root) or choice
 if choose({ title = title .. "?", options = { "no", "yes" } }) ~= "yes" then return end
 
-local trunk_line
+local empty_workspace_revset
 if empty_only then
   local commit_id, err = jj({ "log", "--ignore-working-copy", "--no-graph", "-T", "commit_id", "-r", "@" })
   if err then
     flash({ text = err, error = true })
     return
   end
-  trunk_line = "trunk_line(" .. commit_id .. ")"
+  empty_workspace_revset = "@ & children(trunk_line(" .. commit_id .. [[)) & empty() & description(exact:"") & ~merges()]]
+  if rebase then empty_workspace_revset = empty_workspace_revset .. " & ~children(trunk())" end
 end
 
-local function delete_workspace(ws)
+local function run_workspace_action(ws)
   local args = { "-R", ws.root, "util", "snapshot", "--config", "snapshot.auto-update-stale=false" }
   if empty_only then
     args = { "-R", ws.root, "log", "--config", "snapshot.auto-update-stale=false",
-      "--config", "snapshot.max-new-file-size=0", "--no-graph", "-T", "commit_id", "-r", "@ & children(" .. trunk_line .. [[) & empty() & description(exact:"") & ~merges()]] }
+      "--config", "snapshot.max-new-file-size=0", "--no-graph", "-T", "commit_id", "-r", empty_workspace_revset }
   end
   local out, err = jj(args)
   if err and (err:find("workspace update-stale", 1, true) or err:lower():find("working copy is stale", 1, true)) then
@@ -175,6 +178,12 @@ local function delete_workspace(ws)
   if err then return false, err end
   if empty_only and out == "" then return false end
 
+  if rebase then
+    local _, err = jj({ "-R", ws.root, "rebase", "--config", "snapshot.auto-update-stale=false",
+      "--config", "snapshot.max-new-file-size=0", "-r", "@ & " .. out, "-d", "trunk()" })
+    return not err, err
+  end
+
   local _, err = jj({ "workspace", "forget", "--", ws.name })
   if err then return false, err end
   local status = os.execute("rm -rf " .. shell_quote(ws.root))
@@ -184,7 +193,7 @@ end
 
 local count, skipped, failure = 0, {}
 for _, target in ipairs(ws and { ws } or workspaces) do
-  local success, err, skipped_stale = delete_workspace(target)
+  local success, err, skipped_stale = run_workspace_action(target)
   if err then
     failure = target.name .. ": " .. err
     break
@@ -192,7 +201,8 @@ for _, target in ipairs(ws and { ws } or workspaces) do
   if success then count = count + 1 end
   if skipped_stale then table.insert(skipped, target.name) end
 end
-local summary = failure or (ws and ("deleted " .. ws.root) or ("workspaces deleted: " .. count))
+local result = rebase and "workspaces processed: " or "workspaces deleted: "
+local summary = failure or (ws and ("deleted " .. ws.root) or (result .. count))
 if #skipped > 0 then
   local details = "Skipped stale workspaces with local changes or unavailable Git status: " .. table.concat(skipped, ", ")
   summary = ws and details or (summary .. ". " .. details)
