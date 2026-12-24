@@ -83,23 +83,50 @@ desc = "rebase revision and descendants onto trunk"
 [[actions]]
 name = "workspaces"
 lua = """
-local current = jj({ "root", "--ignore-working-copy" })
-local out, err = jj({ "workspace", "list", "--ignore-working-copy", "-T", [[name ++ " " ++ self.root() ++ "\\n"]] })
+local current, err = jj({ "root", "--ignore-working-copy" })
 if err then
   flash({ text = err, error = true })
   return
 end
-local update_stale = "update stale working copy"
-local options, workspaces = { update_stale }, {}
+local out, err = jj({ "workspace", "list", "--ignore-working-copy", "-T",
+  [[if(self.root(), name ++ "\\t" ++ self.root() ++ "\\n")]] })
+if err then
+  flash({ text = err, error = true })
+  return
+end
+local delete_empty = "delete empty workspaces along trunk"
+local delete_all = "delete all workspaces"
+local update_stale = "update current working copy if stale"
+local options = { delete_empty, delete_all, update_stale }
+local registered, workspaces, by_label = {}, {}, {}
+local function shell_quote(path)
+  return "'" .. path:gsub("'", "'\\\\''") .. "'"
+end
 for _, line in ipairs(split_lines(out)) do
-  local name, root = line:match("^(%S+) (.+)$")
-  local repo = io.open(root .. "/.jj/repo")
-  local has_repo_pointer = repo and repo:read(1)
-  if repo then repo:close() end
-  if root ~= current and has_repo_pointer then
-    local label = "delete " .. name .. "  " .. root
-    table.insert(options, label)
-    workspaces[label] = { name = name, root = root }
+  local name, root = line:match("^([^\\t]+)\\t(.+)$")
+  if name then table.insert(registered, { name = name, root = root }) end
+end
+local function contains_workspace(ws)
+  local prefix = ws.root .. "/"
+  if current:sub(1, #prefix) == prefix then return true end
+  for _, other in ipairs(registered) do
+    if other ~= ws and (other.root == ws.root or other.root:sub(1, #prefix) == prefix) then
+      return true
+    end
+  end
+  return false
+end
+for _, ws in ipairs(registered) do
+  if ws.root ~= current and not contains_workspace(ws) then
+    local repo = io.open(ws.root .. "/.jj/repo")
+    local has_repo_pointer = repo and repo:read(1)
+    if repo then repo:close() end
+    if has_repo_pointer then
+      local label = "delete " .. ws.name .. "  " .. ws.root
+      table.insert(options, label)
+      table.insert(workspaces, ws)
+      by_label[label] = ws
+    end
   end
 end
 local choice = choose({ title = "workspaces", options = options })
@@ -113,17 +140,69 @@ if choice == update_stale then
   revisions.refresh()
   return
 end
-local ws = workspaces[choice or ""]
-if not ws then return end
-if choose({ title = "delete " .. ws.root .. "?", options = { "no", "yes" } }) ~= "yes" then return end
-jj({ "-R", ws.root, "util", "snapshot" })
-local _, err = jj({ "workspace", "forget", ws.name })
-if err then
-  flash({ text = err, error = true })
-  return
+local ws = by_label[choice]
+local empty_only = choice == delete_empty
+if not ws and not empty_only and choice ~= delete_all then return end
+local title = ws and ("delete " .. ws.root) or choice
+if choose({ title = title .. "?", options = { "no", "yes" } }) ~= "yes" then return end
+
+local trunk_line
+if empty_only then
+  local commit_id, err = jj({ "log", "--ignore-working-copy", "--no-graph", "-T", "commit_id", "-r", "@" })
+  if err then
+    flash({ text = err, error = true })
+    return
+  end
+  local line = "first_ancestors(" .. commit_id .. ")"
+  trunk_line = "first_ancestors(trunk()) | ((trunk() & " .. line .. "):: & " .. line .. ")"
 end
-os.execute("rm -rf '" .. ws.root:gsub("'", "'\\\\''") .. "'")
-flash("deleted " .. ws.root)
+
+local function delete_workspace(ws)
+  local args = { "-R", ws.root, "util", "snapshot", "--config", "snapshot.auto-update-stale=false" }
+  if empty_only then
+    args = { "-R", ws.root, "log", "--config", "snapshot.auto-update-stale=false",
+      "--config", "snapshot.max-new-file-size=0", "--no-graph", "-T", "commit_id", "-r", "@ & children(" .. trunk_line .. [[) & empty() & description(exact:"") & ~merges()]] }
+  end
+  local out, err = jj(args)
+  if err and (err:find("workspace update-stale", 1, true) or err:lower():find("working copy is stale", 1, true)) then
+    local status = os.execute("test -e " .. shell_quote(ws.root .. "/.git") ..
+      " && changes=$(git --no-optional-locks -C " .. shell_quote(ws.root) ..
+      [[ status --porcelain --untracked-files=normal --ignore-submodules=none) && test -z "$changes"]])
+    if status ~= 0 and status ~= true then return false, nil, true end
+    local _, update_err = jj({ "-R", ws.root, "workspace", "update-stale" })
+    if update_err then return false, update_err end
+    out, err = jj(args)
+  end
+  if err then return false, err end
+  if empty_only and out == "" then return false end
+
+  local _, err = jj({ "workspace", "forget", "--", ws.name })
+  if err then return false, err end
+  local status = os.execute("rm -rf " .. shell_quote(ws.root))
+  if status ~= 0 and status ~= true then return false, "could not delete " .. ws.root end
+  return true
+end
+
+local count, skipped, failure = 0, {}
+for _, target in ipairs(ws and { ws } or workspaces) do
+  local success, err, skipped_stale = delete_workspace(target)
+  if err then
+    failure = target.name .. ": " .. err
+    break
+  end
+  if success then count = count + 1 end
+  if skipped_stale then table.insert(skipped, target.name) end
+end
+local summary = failure or (ws and ("deleted " .. ws.root) or ("workspaces deleted: " .. count))
+if #skipped > 0 then
+  local details = "Skipped stale workspaces with local changes or unavailable Git status: " .. table.concat(skipped, ", ")
+  summary = ws and details or (summary .. ". " .. details)
+end
+if failure or #skipped > 0 then
+  flash({ text = summary, error = true })
+else
+  flash(summary)
+end
 revisions.refresh()
 """
 
