@@ -89,7 +89,7 @@ if err then
   return
 end
 local out, err = jj({ "workspace", "list", "--ignore-working-copy", "-T",
-  [[if(self.root(), name ++ "\\t" ++ self.root() ++ "\\n")]] })
+  [[if(self.root(), name.remove_prefix("") ++ "\\0" ++ self.root() ++ "\\0")]] })
 if err then
   flash({ text = err, error = true })
   return
@@ -100,12 +100,35 @@ local delete_all = "delete all workspaces"
 local update_stale = "update current working copy if stale"
 local options = { delete_empty, rebase_empty, delete_all, update_stale }
 local registered, workspaces, by_label = {}, {}, {}
+local forget = { "workspace", "forget", "--ignore-working-copy", "--" }
 local function shell_quote(path)
   return "'" .. path:gsub("'", "'\\\\''") .. "'"
 end
-for _, line in ipairs(split_lines(out)) do
-  local name, root = line:match("^([^\\t]+)\\t(.+)$")
-  if name then table.insert(registered, { name = name, root = root }) end
+for name, root in out:gmatch("([^%z]+)%z([^%z]+)%z") do
+  if root ~= current then
+    local repo = io.open(root .. "/.jj/repo")
+    local has_repo_pointer = repo and repo:read(1)
+    local missing = false
+    if repo then
+      repo:close()
+    else
+      local status = os.execute([[perl -e 'exit(lstat($ARGV[0]) || !$!{ENOENT} ? 1 : 0)' -- ]] .. shell_quote(root))
+      missing = status == 0 or status == true
+    end
+    if missing then
+      table.insert(forget, name)
+    else
+      table.insert(registered, { name = name, root = root, has_repo_pointer = has_repo_pointer })
+    end
+  end
+end
+if #forget > 4 then
+  local _, err = jj(forget)
+  revisions.refresh()
+  if err then
+    flash({ text = err, error = true })
+    return
+  end
 end
 local function contains_workspace(ws)
   local prefix = ws.root .. "/"
@@ -118,16 +141,11 @@ local function contains_workspace(ws)
   return false
 end
 for _, ws in ipairs(registered) do
-  if ws.root ~= current and not contains_workspace(ws) then
-    local repo = io.open(ws.root .. "/.jj/repo")
-    local has_repo_pointer = repo and repo:read(1)
-    if repo then repo:close() end
-    if has_repo_pointer then
-      local label = "delete " .. ws.name .. "  " .. ws.root
-      table.insert(options, label)
-      table.insert(workspaces, ws)
-      by_label[label] = ws
-    end
+  if ws.has_repo_pointer and not contains_workspace(ws) then
+    local label = "delete " .. ws.name .. "  " .. ws.root
+    table.insert(options, label)
+    table.insert(workspaces, ws)
+    by_label[label] = ws
   end
 end
 local choice = choose({ title = "workspaces", options = options })
