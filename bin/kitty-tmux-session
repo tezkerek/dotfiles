@@ -18,7 +18,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 SESSIONS_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kitty" / "sessions"
 
@@ -77,20 +77,47 @@ def codex_threads() -> dict[tuple[str, str], str]:
     return {}
 
 
-def codex_ancestors() -> set[str]:
-    parent = {}
-    codex = []
-    for line in subprocess.run(["ps", "-Ao", "pid=,ppid=,comm="], capture_output=True, text=True).stdout.splitlines():
-        pid, ppid, comm = (line.split(None, 2) + [""])[:3]
-        parent[pid] = ppid
-        if re.search(r"(^|/)codex$", comm):
-            codex.append(pid)
+class Process(NamedTuple):
+    ppid: str
+    pgid: str
+    tpgid: str
+    comm: str
+    args: str
+
+
+def processes() -> dict[str, Process]:
+    result = subprocess.run(["ps", "-Aww", "-o", "pid,ppid,pgid,tpgid,ucomm,args"], capture_output=True, text=True)
+    if result.returncode != 0 or not result.stdout:
+        return {}
+    header, *lines = result.stdout.split("\n")
+    args_column = header.index("ARGS")
+    table = {}
+    for line in lines:
+        fields = line[:args_column].split(None, 4)
+        if len(fields) == 5:
+            pid, ppid, pgid, tpgid, comm = fields
+            table[pid] = Process(ppid, pgid, tpgid, comm.strip(), line[args_column:].strip())
+    return table
+
+
+def codex_ancestors(table: dict[str, Process]) -> set[str]:
     ancestors = set()
-    for pid in codex:
-        while pid and int(pid) > 1 and pid not in ancestors:
+    for pid, process in table.items():
+        if process.comm != "codex":
+            continue
+        while pid in table and pid != "1" and pid not in ancestors:
             ancestors.add(pid)
-            pid = parent.get(pid, "")
+            pid = table[pid].ppid
     return ancestors
+
+
+def foreground_command(pid: str, table: dict[str, Process]) -> Optional[str]:
+    pane = table.get(pid)
+    if pane and pane.tpgid != pane.pgid:
+        leader = table.get(pane.tpgid)
+        if leader and leader.pgid == pane.tpgid and leader.args.isprintable():
+            return leader.args
+    return None
 
 
 def resume_command(pane: dict, claude: dict, codex: dict, codex_pids: set[str]) -> Optional[list[str]]:
@@ -106,7 +133,8 @@ def resume_command(pane: dict, claude: dict, codex: dict, codex_pids: set[str]) 
 def tmux_snapshot(sessions: set[str]) -> dict[str, list[dict]]:
     claude = claude_panes()
     codex = codex_threads()
-    codex_pids = codex_ancestors()
+    table = processes()
+    codex_pids = codex_ancestors(table)
     fmt = "\t".join([
         "#{session_name}", "#{window_index}", "#{?automatic-rename,,#{window_name}}", "#{window_active}",
         "#{window_layout}", "#{pane_id}", "#{pane_pid}", "#{pane_current_path}", "#{pane_title}",
@@ -120,7 +148,10 @@ def tmux_snapshot(sessions: set[str]) -> dict[str, list[dict]]:
         window = windows.setdefault(session, {}).setdefault(
             int(index), {"name": name, "active": active == "1", "layout": layout, "panes": []}
         )
-        window["panes"].append({"cwd": pane["cwd"], "resume": resume})
+        saved = {"cwd": pane["cwd"], "resume": resume}
+        if not resume and (command := foreground_command(pid, table)):
+            saved["command"] = command
+        window["panes"].append(saved)
     return {s: [w[i] for i in sorted(w)] for s, w in sorted(windows.items())}
 
 
@@ -196,6 +227,10 @@ def restore(file: Path, session: str) -> None:
             if p["resume"]:
                 args += [shell, "-c", f'{shlex.join(p["resume"])}; exec "$0"', shell]
             pane = tmux_out(*args)
+            if not p["resume"] and (command := p.get("command")) and command.isprintable():
+                if command.endswith(";"):
+                    command = command[:-1] + r"\;"
+                tmux_out("send-keys", "-t", pane, "-l", "--", command)
             if window["active"]:
                 active_pane = pane
         if pane:
