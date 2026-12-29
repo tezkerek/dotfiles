@@ -2,6 +2,9 @@
   imports = [ ../../modules/sops.nix ];
 
   networking.hostName = "andrei-desktop";
+  networking.networkmanager.settings.connection."ethernet.wake-on-lan" = 64;
+
+  services.tailscale.enable = true;
 
   boot.loader = {
     efi = {
