@@ -83,3 +83,19 @@ sudo nixos-rebuild switch --flake nixos#andrei-laptop
 ```
 
 The flake only sees files tracked by Git, so new files must be added before building.
+
+## Raspberry Pi (`andrei-pi`)
+
+The Pi runs a separate config from the stable `nixpkgs-pi` input, without sops or home-manager.
+
+1. Flash the official `nixos-26.11` aarch64 SD image and boot it.
+2. On the console, run `nmtui` to join Wi-Fi. The saved profile survives later switches.
+3. Set a password with `passwd` for the `nixos` user, or add a public key to `~/.ssh/authorized_keys`. SSH rejects the empty default password.
+4. From a machine with Nix, build on the Pi and switch (the build must run on aarch64):
+
+```bash
+nixos-rebuild switch --flake nixos#andrei-pi \
+  --build-host nixos@<pi-ip> --target-host nixos@<pi-ip> --sudo
+```
+
+After the first switch, log in as `andrei` and use `andrei@andrei-pi` as host. Set a console password with `sudo passwd andrei`.

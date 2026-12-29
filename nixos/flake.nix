@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-unstable";
+    nixpkgs-pi.url = "github:nixos/nixpkgs?ref=nixos-26.11";
     kanata-src.url = "github:jtroo/kanata";
     kanata-src.flake = false;
     home-manager.url = "github:nix-community/home-manager";
@@ -15,6 +16,7 @@
     {
       self,
       nixpkgs,
+      nixpkgs-pi,
       home-manager,
       kanata-src,
       sops,
@@ -40,5 +42,8 @@
     in
     {
       nixosConfigurations.andrei-laptop = mkHost "andrei-laptop";
+      nixosConfigurations.andrei-pi = nixpkgs-pi.lib.nixosSystem {
+        modules = [ ./hosts/andrei-pi ];
+      };
     };
 }
