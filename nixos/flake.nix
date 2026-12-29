@@ -22,28 +22,59 @@
       sops,
     }:
     let
-      mkHost =
-        hostname:
+      system = "x86_64-linux";
+      lib = nixpkgs.lib;
+
+      mkWorkstation =
+        hostModules:
         nixpkgs.lib.nixosSystem {
-          system = "x86_64-linux";
-          specialArgs = { inherit kanata-src; };
-          modules = [
-            sops.nixosModules.sops
-            ./modules/common-configuration.nix
-            ./hosts/${hostname}
-            home-manager.nixosModules.home-manager
-            {
-              home-manager.useGlobalPkgs = true;
-              home-manager.useUserPackages = true;
-              home-manager.users.andrei = ./home.nix;
-            }
-          ];
+          inherit system;
+          modules =
+            [
+              sops.nixosModules.sops
+              ./modules/common-configuration.nix
+              ./modules/workstation.nix
+              home-manager.nixosModules.home-manager
+              {
+                home-manager.useGlobalPkgs = true;
+                home-manager.useUserPackages = true;
+                home-manager.users.andrei = ./home.nix;
+              }
+            ]
+            ++ hostModules;
         };
+
+      desktopHardware = ./hosts/andrei-desktop/hardware-configuration.nix;
+      mkDesktop = hardware: mkWorkstation [ ./hosts/andrei-desktop hardware ];
     in
     {
-      nixosConfigurations.andrei-laptop = mkHost "andrei-laptop";
-      nixosConfigurations.andrei-pi = nixpkgs-pi.lib.nixosSystem {
-        modules = [ ./hosts/andrei-pi ];
-      };
+      nixosConfigurations =
+        {
+          andrei-laptop = mkWorkstation [ ./hosts/andrei-laptop ];
+          andrei-pi = nixpkgs-pi.lib.nixosSystem {
+            modules = [ ./hosts/andrei-pi ];
+          };
+        }
+        // lib.optionalAttrs (builtins.pathExists desktopHardware) {
+          andrei-desktop = mkDesktop desktopHardware;
+        };
+
+      checks.${system}.andrei-desktop =
+        (mkDesktop {
+          fileSystems."/" = {
+            device = "/dev/disk/by-label/nixos";
+            fsType = "btrfs";
+            options = [ "subvol=@" ];
+          };
+          fileSystems."/home" = {
+            device = "/dev/disk/by-label/nixos";
+            fsType = "btrfs";
+            options = [ "subvol=@home" ];
+          };
+          fileSystems."/boot/efi" = {
+            device = "/dev/disk/by-label/esp";
+            fsType = "vfat";
+          };
+        }).config.system.build.toplevel;
     };
 }
