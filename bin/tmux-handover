@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tmux-handover [-w] claude|codex <handover.md>" >&2
+  echo "usage: tmux-handover [-w] claude|codex <handover.md> [summary]" >&2
   exit 2
 }
 
@@ -11,7 +11,7 @@ if [[ "${1-}" == -w ]]; then
   window=true
   shift
 fi
-[[ $# -eq 2 ]] || usage
+[[ $# -eq 2 || $# -eq 3 ]] || usage
 case "$1" in claude | codex) ;; *) usage ;; esac
 [[ -f "$2" ]] || { echo "tmux-handover: $2 does not exist" >&2; exit 1; }
 
@@ -26,6 +26,9 @@ doc=$(realpath "$2")
 IFS=$'\t' read -r window_id dir < <(tmux display -p -t "$pane" $'#{window_id}\t#{pane_current_path}')
 [[ -n "$window_id" && -n "$dir" ]] || { echo "tmux-handover: cannot locate pane $pane" >&2; exit 1; }
 prompt="Read the handover document $doc, then continue the work it describes."
+if [[ -n "${3-}" ]]; then
+  prompt=$'Handover\n'"$3"$'\n\n'"$prompt"
+fi
 shell=${SHELL:-/bin/sh}
 cmd=("$shell" -c '"$1" "$2"; exec "$0"' "$shell" "$agent" "$prompt")
 
